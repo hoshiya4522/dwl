@@ -1,5 +1,6 @@
 [Desktop Entry]
 Name=dwl
 Comment=dwm for Wayland
-Exec=dwl
+Exec=/home/hoshiya4522/.config/dwl/session.sh
 Type=Application
+DesktopNames=dwl
