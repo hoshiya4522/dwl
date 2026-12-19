@@ -159,7 +159,7 @@ PanelWindow {
                             id: countText
                             anchors.centerIn: parent
                             text: String(modelData.count)
-                            color: "#ffffff"
+                            color: "#11111b"
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSizeSmall
                             font.bold: true
