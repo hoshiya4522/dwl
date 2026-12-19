@@ -120,7 +120,7 @@ ShellRoot {
     // --- DWL status reader ---
     Process {
         id: dwlProc
-        command: ["dwlmsg", "-w", "-t", "-l", "-c", "-A"]
+        command: ["stdbuf", "-oL", "dwlmsg", "-w", "-t", "-l", "-c", "-A", "-v"]
         running: true
         stdout: SplitParser {
             onRead: data => root.parseDwlLine(data)
@@ -137,7 +137,7 @@ ShellRoot {
         let type = secondSpace === -1 ? afterMon : afterMon.slice(0, secondSpace)
         let rest = secondSpace === -1 ? "" : afterMon.slice(secondSpace + 1)
 
-        let prev = root.monitors[mon] || { occ: 0, active: 0, urgent: 0, layout: "[]=", title: "", tagApps: ({}) }
+        let prev = root.monitors[mon] || { occ: 0, active: 0, urgent: 0, layout: "[]=", title: "", tagApps: ({}), barVisible: true }
         let next = Object.assign({}, prev)
         if (type === "tags") {
             let parts = rest.trim().split(" ")
@@ -167,6 +167,14 @@ ShellRoot {
             next.layout = rest
         } else if (type === "title") {
             next.title = rest
+        } else if (type === "toggle") {
+            let currentlyVisible = prev.barVisible !== false
+            next.barVisible = !currentlyVisible
+            if (currentlyVisible) {
+                root.panelOpen = false
+                root.calendarOpen = false
+                root.notificationsOpen = false
+            }
         } else {
             return
         }
@@ -339,7 +347,8 @@ ShellRoot {
             required property var modelData
             screen: modelData
 
-            property var monData: root.monitors[modelData.name] || { occ: 0, active: 1, urgent: 0, layout: "[]=", title: "", tagApps: ({}) }
+            property var monData: root.monitors[modelData.name] || { occ: 0, active: 1, urgent: 0, layout: "[]=", title: "", tagApps: ({}), barVisible: true }
+            visible: monData.barVisible !== false
             property var sink: Pipewire.defaultAudioSink
             property var bat: UPower.displayDevice
 
@@ -350,6 +359,14 @@ ShellRoot {
 
             onAnyPopupOpenChanged: {
                 if (anyPopupOpen) {
+                    hoveredTagIndex = -1
+                    shownPreviewTag = -1
+                    previewShowTimer.stop()
+                }
+            }
+
+            onVisibleChanged: {
+                if (!visible) {
                     hoveredTagIndex = -1
                     shownPreviewTag = -1
                     previewShowTimer.stop()
@@ -369,7 +386,7 @@ ShellRoot {
 
             TagPreview {
                 targetScreen: barWindow.modelData
-                isShown: barWindow.shownPreviewTag >= 0 && !barWindow.anyPopupOpen
+                isShown: barWindow.visible && barWindow.shownPreviewTag >= 0 && !barWindow.anyPopupOpen
                 tagIndex: barWindow.shownPreviewTag
                 isActive: barWindow.shownPreviewTag >= 0 && (barWindow.monData.active & (1 << barWindow.shownPreviewTag)) !== 0
                 isOccupied: barWindow.shownPreviewTag >= 0 && (barWindow.monData.occ & (1 << barWindow.shownPreviewTag)) !== 0
