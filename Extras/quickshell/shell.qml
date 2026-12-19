@@ -588,29 +588,90 @@ ShellRoot {
 
                     Rectangle {
                         id: titlePill
+                        property string activeAppIcon: {
+                            let appId = ""
+                            if (ToplevelManager.activeToplevel && ToplevelManager.activeToplevel.appId) {
+                                appId = ToplevelManager.activeToplevel.appId
+                            }
+                            if (!appId && monData.tagApps) {
+                                let titleLower = (monData.title || "").toLowerCase()
+                                let activeApps = []
+                                for (let i = 0; i < 9; i++) {
+                                    if ((monData.active & (1 << i)) !== 0 && monData.tagApps[i]) {
+                                        activeApps = activeApps.concat(monData.tagApps[i])
+                                    }
+                                }
+                                if (activeApps.length === 1) {
+                                    appId = activeApps[0]
+                                } else if (activeApps.length > 1) {
+                                    for (let j = 0; j < activeApps.length; j++) {
+                                        let candidate = activeApps[j]
+                                        if (!candidate) continue
+                                        let shortName = candidate.split(".").pop().toLowerCase()
+                                        if (shortName && titleLower.indexOf(shortName) !== -1) {
+                                            appId = candidate
+                                            break
+                                        }
+                                    }
+                                    if (!appId) appId = activeApps[0]
+                                }
+                            }
+                            return root.resolveAppIcon(appId)
+                        }
                         visible: Boolean(monData.title && monData.title.trim().length > 0) && parent.width > 40
                         anchors.centerIn: parent
-                        width: Math.min(parent.width - 16, Math.max(0, titleText.implicitWidth + 24), 520)
+                        width: Math.min(parent.width - 16, Math.max(0, titleRow.implicitWidth + 24), 520)
                         height: Theme.barHeight - 10
                         radius: 7
                         color: Qt.rgba(0.192, 0.196, 0.267, 0.55)
                         border.width: 1
                         border.color: Qt.rgba(0.804, 0.839, 0.957, 0.08)
 
-                        Text {
-                            id: titleText
+                        RowLayout {
+                            id: titleRow
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            anchors.leftMargin: 12
+                            anchors.leftMargin: 10
                             anchors.rightMargin: 12
-                            text: monData.title || ""
-                            color: "#cdd6f4"
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSize
-                            font.weight: Font.Medium
-                            elide: Text.ElideRight
-                            horizontalAlignment: Text.AlignHCenter
+                            spacing: 7
+
+                            IconImage {
+                                visible: titlePill.activeAppIcon !== ""
+                                implicitSize: 15
+                                source: titlePill.activeAppIcon
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+
+                            Rectangle {
+                                visible: titlePill.activeAppIcon === ""
+                                width: 8
+                                height: 8
+                                radius: 4
+                                Layout.alignment: Qt.AlignVCenter
+                                color: {
+                                    let palette = ["#f38ba8", "#fab387", "#f9e2af", "#a6e3a1", "#89dceb", "#89b4fa", "#cba6f7", "#f5c2e7"]
+                                    let s = (monData.title || "")
+                                    let h = 0
+                                    for (let i = 0; i < s.length; i++) {
+                                        h = (h * 31 + s.charCodeAt(i)) & 0x7fffffff
+                                    }
+                                    return palette[h % palette.length]
+                                }
+                            }
+
+                            Text {
+                                id: titleText
+                                text: monData.title || ""
+                                color: "#cdd6f4"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSize
+                                font.weight: Font.Medium
+                                elide: Text.ElideRight
+                                horizontalAlignment: Text.AlignHCenter
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                            }
                         }
                     }
                 }
