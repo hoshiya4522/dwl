@@ -103,8 +103,8 @@ LIBINPUT_CONFIG_TAP_MAP_LMR -- 1/2/3 finger tap maps to left/middle/right
 static const enum libinput_config_tap_button_map button_map = LIBINPUT_CONFIG_TAP_MAP_LRM;
 
 /* If you want to use the windows key for MODKEY, use WLR_MODIFIER_LOGO */
-#define MODKEY WLR_MODIFIER_ALT
-// #define MODKEY WLR_MODIFIER_LOGO
+// #define MODKEY WLR_MODIFIER_ALT
+#define MODKEY WLR_MODIFIER_LOGO
 
 #define TAGKEYS(KEY,TAG) \
 	{ MODKEY,                    KEY,            view,            {.ui = 1 << TAG} }, \
@@ -119,12 +119,24 @@ static const enum libinput_config_tap_button_map button_map = LIBINPUT_CONFIG_TA
 static const char *termcmd[] = { "kitty", NULL };
 static const char *menucmd[] = { "wmenu-run", NULL };
 
+// kEYBOARD media keys 
+static const char *bright_down[]  = { "brightnessctl", "set", "5%-", NULL };
+static const char *bright_up[]    = { "brightnessctl", "set", "5%+", NULL };
+static const char *vol_mute[]     = { "wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle", NULL };
+static const char *vol_down[]     = { "wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-", NULL };
+static const char *vol_up[]       = { "wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%+", NULL };
+static const char *mic_mute[]     = { "wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle", NULL };
+static const char *media_toggle[] = { "playerctl", "play-pause", NULL };
+
+// XF86Launch8
+
+
 static const Key keys[] = {
 	/* modifier                  key                  function          argument */
 	{ MODKEY|WLR_MODIFIER_SHIFT, XKB_KEY_s,           spawn,            SHCMD("slurp | grim -g - - | wl-copy") },
 	{ MODKEY,                    XKB_KEY_p,           spawn,            {.v = menucmd} },
 	{ MODKEY|WLR_MODIFIER_SHIFT, XKB_KEY_Return,      spawn,            {.v = termcmd} },
-	{ MODKEY,                    XKB_KEY_b,           togglebar,        {0} },
+	{ MODKEY,                    XKB_KEY_b,           togglebar,        {0} }, // ???
 	{ MODKEY,                    XKB_KEY_j,           focusstack,       {.i = +1} },
 	{ MODKEY,                    XKB_KEY_k,           focusstack,       {.i = -1} },
 	{ MODKEY,                    XKB_KEY_i,           incnmaster,       {.i = +1} },
@@ -156,6 +168,14 @@ static const Key keys[] = {
 	TAGKEYS(                     XKB_KEY_8,           7),
 	TAGKEYS(                     XKB_KEY_9,           8),
 	{ MODKEY|WLR_MODIFIER_SHIFT, XKB_KEY_q,           quit,             {0} },
+
+	{ 0, XKB_KEY_XF86AudioRaiseVolume,  spawn, {.v = vol_up} },
+	{ 0, XKB_KEY_XF86AudioLowerVolume,  spawn, {.v = vol_down} },
+	{ 0, XKB_KEY_XF86AudioMute,         spawn, {.v = vol_mute} },
+	{ 0, XKB_KEY_XF86AudioMicMute,      spawn, {.v = mic_mute} },
+	{ 0, XKB_KEY_XF86MonBrightnessUp,   spawn, {.v = bright_up} },
+	{ 0, XKB_KEY_XF86MonBrightnessDown, spawn, {.v = bright_down} },
+	{ 0, XKB_KEY_XF86Launch8,           spawn, {.v = media_toggle} },
 
 	/* Ctrl-Alt-Backspace and Ctrl-Alt-Fx used to be handled by X server */
 	{ WLR_MODIFIER_CTRL|WLR_MODIFIER_ALT,XKB_KEY_BackSpace, quit, {0} },
