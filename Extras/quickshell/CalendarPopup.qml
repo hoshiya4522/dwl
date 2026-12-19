@@ -9,6 +9,15 @@ PanelWindow {
     property bool open: false
     property var timerService: null
     property int activeTab: 0 // 0=Calendar, 1=Pomo, 2=Timer, 3=Watch
+    property string timerMode: "duration" // "duration" | "until"
+    property int untilHour12: 9
+    property int untilMinute: 0
+    property bool untilIsPm: true
+    property string untilErrorText: ""
+    readonly property int untilHour24: {
+        if (untilIsPm) return untilHour12 === 12 ? 12 : untilHour12 + 12
+        return untilHour12 === 12 ? 0 : untilHour12
+    }
 
     property var currentDate: new Date()
     property int viewYear: currentDate.getFullYear()
@@ -19,9 +28,12 @@ PanelWindow {
     visible: open
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: (cal.open && cal.activeTab === 2 && cal.timerMode === "until")
+        ? WlrKeyboardFocus.OnDemand
+        : WlrKeyboardFocus.None
 
     readonly property color accentPink: "#f38ba8"
+    readonly property color accentPeach: "#fab387"
     readonly property color accentGreen: "#a6e3a1"
     readonly property color accentBlue: "#89b4fa"
     readonly property color surface0: "#252536"
@@ -40,12 +52,17 @@ PanelWindow {
         precision: SystemClock.Seconds
     }
 
+    Component.onCompleted: {
+        cal.initUntilDefault()
+    }
+
     onOpenChanged: {
         if (open) {
             let now = new Date()
             currentDate = now
             viewYear = now.getFullYear()
             viewMonth = now.getMonth()
+            cal.untilErrorText = ""
             pomoRing.requestPaint()
             timerRing.requestPaint()
         }
@@ -138,6 +155,136 @@ PanelWindow {
         if (next > 86399) next = 86399
         cal.timerService.setTimerDuration(next)
         timerRing.requestPaint()
+    }
+
+    function pad2(n) {
+        return (n < 10 ? "0" : "") + n
+    }
+
+    function initUntilDefault() {
+        let next = new Date()
+        next.setHours(next.getHours() + 1, 0, 0, 0)
+        let h24 = next.getHours()
+        cal.untilIsPm = h24 >= 12
+        let h12 = h24 % 12
+        cal.untilHour12 = h12 === 0 ? 12 : h12
+        cal.untilMinute = 0
+    }
+
+    function setUntilFrom24(hour24, minute) {
+        let h = ((hour24 % 24) + 24) % 24
+        let m = Math.max(0, Math.min(59, minute))
+        cal.untilIsPm = h >= 12
+        let h12 = h % 12
+        cal.untilHour12 = h12 === 0 ? 12 : h12
+        cal.untilMinute = m
+    }
+
+    function formatDurationShort(sec) {
+        let s = Math.max(0, Math.round(sec))
+        if (s < 60) return s + "s"
+        let totalMin = Math.round(s / 60)
+        if (totalMin === 0) return "<1m"
+        let h = Math.floor(totalMin / 60)
+        let m = totalMin % 60
+        if (h > 0 && m > 0) return h + "h " + m + "m"
+        if (h > 0) return h + "h"
+        return m + "m"
+    }
+
+    function untilTargetPreview(nowDate, hour24, minute) {
+        let now = nowDate ? nowDate : new Date()
+        let target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour24, minute, 0, 0)
+        let isTomorrow = false
+        if (target.getTime() <= now.getTime()) {
+            target.setDate(target.getDate() + 1)
+            isTomorrow = true
+        }
+        let diffSec = (cal.timerService && typeof cal.timerService.computeUntilSeconds === "function")
+            ? cal.timerService.computeUntilSeconds(hour24, minute)
+            : Math.max(1, Math.min(86400, Math.round((target.getTime() - now.getTime()) / 1000)))
+        let h12 = hour24 % 12
+        if (h12 === 0) h12 = 12
+        let ap = hour24 >= 12 ? "PM" : "AM"
+        let label = h12 + ":" + cal.pad2(minute) + " " + ap + (isTomorrow ? " (tomorrow)" : "")
+        return "Ends at " + label + " · in " + cal.formatDurationShort(diffSec)
+    }
+
+    function applyUntilSelection(shouldStart) {
+        cal.untilErrorText = ""
+        if (!cal.timerService) return
+        if (shouldStart) {
+            cal.timerService.startTimerUntil(cal.untilHour24, cal.untilMinute)
+        } else if (!cal.timerService.timerActive) {
+            cal.timerService.setTimerUntil(cal.untilHour24, cal.untilMinute)
+        }
+        timerRing.requestPaint()
+    }
+
+    function adjustUntilHour(delta) {
+        let h = cal.untilHour24 + delta
+        h = ((h % 24) + 24) % 24
+        cal.setUntilFrom24(h, cal.untilMinute)
+        cal.applyUntilSelection(false)
+    }
+
+    function adjustUntilMinute(delta) {
+        let total = cal.untilHour24 * 60 + cal.untilMinute + delta
+        total = ((total % 1440) + 1440) % 1440
+        cal.setUntilFrom24(Math.floor(total / 60), total % 60)
+        cal.applyUntilSelection(false)
+    }
+
+    function toggleUntilAmPm() {
+        cal.untilIsPm = !cal.untilIsPm
+        cal.applyUntilSelection(false)
+    }
+
+    function parseTimeString(raw) {
+        if (!raw) return null
+        let s = String(raw).trim().toLowerCase().replace(/\./g, "")
+        if (s.length === 0) return null
+
+        let m = s.match(/^(\d{1,2})(?::(\d{1,2}))?\s*(am|pm|a|p)?$/)
+        let hour = -1
+        let minute = 0
+        let suffix = ""
+        if (m) {
+            hour = parseInt(m[1], 10)
+            minute = m[2] !== undefined ? parseInt(m[2], 10) : 0
+            suffix = m[3] || ""
+        } else {
+            let mCompact = s.match(/^(\d{1,2})(\d{2})\s*(am|pm|a|p)?$/)
+            if (!mCompact) return null
+            hour = parseInt(mCompact[1], 10)
+            minute = parseInt(mCompact[2], 10)
+            suffix = mCompact[3] || ""
+        }
+
+        if (isNaN(hour) || isNaN(minute) || minute < 0 || minute > 59) return null
+
+        let isAm = suffix === "am" || suffix === "a"
+        let isPm = suffix === "pm" || suffix === "p"
+        if (isAm || isPm) {
+            if (hour < 1 || hour > 12) return null
+            if (isPm) hour = (hour === 12 ? 12 : hour + 12)
+            else hour = (hour === 12 ? 0 : hour)
+        } else {
+            if (hour < 0 || hour > 23) return null
+        }
+
+        return { hour24: hour, minute: minute }
+    }
+
+    function submitUntilQuickInput(textValue) {
+        let parsed = cal.parseTimeString(textValue)
+        if (!parsed) {
+            cal.untilErrorText = "Try 9pm, 9:00 PM, 11:29am, or 21:00"
+            return false
+        }
+        cal.setUntilFrom24(parsed.hour24, parsed.minute)
+        cal.applyUntilSelection(false)
+        return true
     }
 
     // Full-screen transparent overlay to catch outside clicks
@@ -249,6 +396,163 @@ PanelWindow {
             anchors.top: parent.top
             anchors.margins: 14
             spacing: 10
+
+            // Prominent in-popup alarm banner (visible on any tab)
+            Rectangle {
+                id: alarmBanner
+                Layout.fillWidth: true
+                visible: cal.timerService !== null && cal.timerService.alarmRinging
+                implicitHeight: alarmCol.implicitHeight + 16
+                radius: 10
+                color: Qt.rgba(cal.accentPink.r, cal.accentPink.g, cal.accentPink.b, 0.14)
+                border.color: cal.accentPink
+                border.width: 1
+
+                SequentialAnimation on border.color {
+                    running: alarmBanner.visible && cal.open
+                    loops: Animation.Infinite
+                    ColorAnimation { to: cal.accentPeach; duration: 600; easing.type: Easing.InOutSine }
+                    ColorAnimation { to: cal.accentPink; duration: 600; easing.type: Easing.InOutSine }
+                }
+
+                ColumnLayout {
+                    id: alarmCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 8
+                    spacing: 6
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Rectangle {
+                            width: 8
+                            height: 8
+                            radius: 4
+                            color: cal.accentPink
+                            SequentialAnimation on opacity {
+                                running: alarmBanner.visible && cal.open
+                                loops: Animation.Infinite
+                                NumberAnimation { to: 0.3; duration: 500; easing.type: Easing.InOutSine }
+                                NumberAnimation { to: 1.0; duration: 500; easing.type: Easing.InOutSine }
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: (cal.timerService && cal.timerService.alarmTitle)
+                                ? cal.timerService.alarmTitle
+                                : "Alarm"
+                            color: cal.textMain
+                            font.pixelSize: Theme.fontSize
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+
+                        Rectangle {
+                            visible: cal.timerService !== null && cal.timerService.alarmSnoozeCount > 0
+                            implicitHeight: 16
+                            implicitWidth: snoozeBadgeText.implicitWidth + 10
+                            radius: 8
+                            color: Qt.rgba(cal.accentPeach.r, cal.accentPeach.g, cal.accentPeach.b, 0.22)
+                            border.color: cal.accentPeach
+                            border.width: 1
+
+                            Text {
+                                id: snoozeBadgeText
+                                anchors.centerIn: parent
+                                text: cal.timerService ? ("Snoozed ×" + cal.timerService.alarmSnoozeCount) : ""
+                                color: cal.accentPeach
+                                font.pixelSize: Theme.fontSizeSmall
+                                font.bold: true
+                            }
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: cal.timerService !== null && cal.timerService.alarmBody.length > 0
+                        text: cal.timerService ? cal.timerService.alarmBody : ""
+                        color: cal.textSub
+                        font.pixelSize: Theme.fontSizeSecondary
+                        wrapMode: Text.Wrap
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        Repeater {
+                            model: [
+                                { label: "+1m", mins: 1, accent: false },
+                                { label: "+5m", mins: 5, accent: true },
+                                { label: "+10m", mins: 10, accent: false }
+                            ]
+
+                            Rectangle {
+                                required property var modelData
+                                Layout.preferredWidth: 44
+                                implicitHeight: 24
+                                radius: 6
+                                color: modelData.accent
+                                    ? Qt.rgba(cal.accentPeach.r, cal.accentPeach.g, cal.accentPeach.b, snzHover.containsMouse ? 0.32 : 0.2)
+                                    : (snzHover.containsMouse ? cal.surface1 : cal.surface0)
+                                border.color: modelData.accent ? cal.accentPeach : "transparent"
+                                border.width: 1
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    color: modelData.accent ? cal.accentPeach : cal.textMain
+                                    font.pixelSize: Theme.fontSizeSecondary
+                                    font.bold: modelData.accent
+                                }
+
+                                MouseArea {
+                                    id: snzHover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (cal.timerService) {
+                                            cal.timerService.snoozeAlarm(modelData.mins)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 24
+                            radius: 6
+                            color: dismissHover.containsMouse ? "#f5a0b8" : cal.accentPink
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "Dismiss"
+                                color: cal.textOnAccent
+                                font.pixelSize: Theme.fontSizeSecondary
+                                font.bold: true
+                            }
+
+                            MouseArea {
+                                id: dismissHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (cal.timerService) {
+                                        cal.timerService.dismissAlarm()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // Compact top tab bar
             Rectangle {
@@ -817,6 +1121,29 @@ PanelWindow {
                     }
                 }
 
+                // Badge shown while a timer-until target is active
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: cal.timerService !== null
+                        && cal.timerService.timerUntilActive
+                        && cal.timerService.timerTargetText.length > 0
+                    implicitHeight: 20
+                    implicitWidth: untilBadgeText.implicitWidth + 14
+                    radius: 10
+                    color: Qt.rgba(cal.accentPink.r, cal.accentPink.g, cal.accentPink.b, 0.16)
+                    border.color: cal.accentPink
+                    border.width: 1
+
+                    Text {
+                        id: untilBadgeText
+                        anchors.centerIn: parent
+                        text: cal.timerService ? ("Until " + cal.timerService.timerTargetText) : ""
+                        color: cal.accentPink
+                        font.pixelSize: Theme.fontSizeSmall
+                        font.bold: true
+                    }
+                }
+
                 // Quick preset pills
                 RowLayout {
                     Layout.fillWidth: true
@@ -861,6 +1188,8 @@ PanelWindow {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     if (!cal.timerService) return
+                                    cal.timerMode = "duration"
+                                    cal.untilErrorText = ""
                                     cal.timerService.setTimerDuration(modelData.sec)
                                     timerRing.requestPaint()
                                 }
@@ -869,10 +1198,67 @@ PanelWindow {
                     }
                 }
 
-                // Custom H / M / S steppers
+                // Duration | Until mode toggle (when not active)
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: !cal.timerService || !cal.timerService.timerActive
+                    implicitHeight: 26
+                    radius: 7
+                    color: "#1e1e2e"
+                    border.color: cal.surface1
+                    border.width: 1
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        spacing: 2
+
+                        Repeater {
+                            model: [
+                                { label: "Duration", mode: "duration" },
+                                { label: "Until", mode: "until" }
+                            ]
+
+                            Rectangle {
+                                required property var modelData
+                                readonly property bool selected: cal.timerMode === modelData.mode
+
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                radius: 5
+                                color: selected ? cal.surface1 : (modeHover.containsMouse ? "#28283a" : "transparent")
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    color: selected ? cal.textMain : cal.textSub
+                                    font.pixelSize: Theme.fontSizeSecondary
+                                    font.bold: selected
+                                }
+
+                                MouseArea {
+                                    id: modeHover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        cal.timerMode = modelData.mode
+                                        cal.untilErrorText = ""
+                                        if (modelData.mode === "until") {
+                                            cal.applyUntilSelection(false)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Custom H / M / S steppers (Duration mode)
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
+                    visible: cal.timerMode === "duration" || (cal.timerService !== null && cal.timerService.timerActive)
 
                     Repeater {
                         model: [
@@ -957,6 +1343,330 @@ PanelWindow {
                     }
                 }
 
+                // Wall-clock "Timer until" picker (Until mode, when not active)
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    visible: cal.timerMode === "until" && (!cal.timerService || !cal.timerService.timerActive)
+
+                    // Hour / Minute / AM-PM steppers (click + wheel)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        // Hour stepper
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            Text {
+                                text: "Hour"
+                                color: cal.textMuted
+                                font.pixelSize: Theme.fontSizeSmall
+                                font.bold: true
+                                horizontalAlignment: Text.AlignHCenter
+                                Layout.fillWidth: true
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Rectangle {
+                                    implicitWidth: 22
+                                    implicitHeight: 22
+                                    radius: 6
+                                    color: uHDecHover.containsMouse ? cal.surface1 : cal.surface0
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "−"
+                                        color: cal.textMain
+                                        font.pixelSize: Theme.fontSizeSecondary
+                                    }
+                                    MouseArea {
+                                        id: uHDecHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: cal.adjustUntilHour(-1)
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 22
+                                    radius: 6
+                                    color: "transparent"
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: cal.pad2(cal.untilHour12)
+                                        color: cal.textMain
+                                        font.pixelSize: Theme.fontSize
+                                        font.bold: true
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.SizeVerCursor
+                                        onWheel: (wheel) => {
+                                            if (wheel.angleDelta.y > 0) cal.adjustUntilHour(1)
+                                            else if (wheel.angleDelta.y < 0) cal.adjustUntilHour(-1)
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    implicitWidth: 22
+                                    implicitHeight: 22
+                                    radius: 6
+                                    color: uHIncHover.containsMouse ? cal.surface1 : cal.surface0
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "+"
+                                        color: cal.textMain
+                                        font.pixelSize: Theme.fontSizeSecondary
+                                    }
+                                    MouseArea {
+                                        id: uHIncHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: cal.adjustUntilHour(1)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Minute stepper
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            Text {
+                                text: "Min"
+                                color: cal.textMuted
+                                font.pixelSize: Theme.fontSizeSmall
+                                font.bold: true
+                                horizontalAlignment: Text.AlignHCenter
+                                Layout.fillWidth: true
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Rectangle {
+                                    implicitWidth: 22
+                                    implicitHeight: 22
+                                    radius: 6
+                                    color: uMDecHover.containsMouse ? cal.surface1 : cal.surface0
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "−"
+                                        color: cal.textMain
+                                        font.pixelSize: Theme.fontSizeSecondary
+                                    }
+                                    MouseArea {
+                                        id: uMDecHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: cal.adjustUntilMinute(-1)
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 22
+                                    radius: 6
+                                    color: "transparent"
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: cal.pad2(cal.untilMinute)
+                                        color: cal.textMain
+                                        font.pixelSize: Theme.fontSize
+                                        font.bold: true
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.SizeVerCursor
+                                        onWheel: (wheel) => {
+                                            if (wheel.angleDelta.y > 0) cal.adjustUntilMinute(1)
+                                            else if (wheel.angleDelta.y < 0) cal.adjustUntilMinute(-1)
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    implicitWidth: 22
+                                    implicitHeight: 22
+                                    radius: 6
+                                    color: uMIncHover.containsMouse ? cal.surface1 : cal.surface0
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "+"
+                                        color: cal.textMain
+                                        font.pixelSize: Theme.fontSizeSecondary
+                                    }
+                                    MouseArea {
+                                        id: uMIncHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: cal.adjustUntilMinute(1)
+                                    }
+                                }
+                            }
+                        }
+
+                        // AM/PM toggle
+                        ColumnLayout {
+                            spacing: 2
+
+                            Text {
+                                text: "AM/PM"
+                                color: cal.textMuted
+                                font.pixelSize: Theme.fontSizeSmall
+                                font.bold: true
+                                horizontalAlignment: Text.AlignHCenter
+                                Layout.fillWidth: true
+                            }
+
+                            Rectangle {
+                                implicitWidth: 46
+                                implicitHeight: 22
+                                radius: 6
+                                color: amPmHover.containsMouse ? cal.surface1 : cal.surface0
+                                border.color: cal.surface1
+                                border.width: 1
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: cal.untilIsPm ? "PM" : "AM"
+                                    color: cal.accentPink
+                                    font.pixelSize: Theme.fontSizeSecondary
+                                    font.bold: true
+                                }
+
+                                MouseArea {
+                                    id: amPmHover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: cal.toggleUntilAmPm()
+                                    onWheel: (wheel) => {
+                                        if (wheel.angleDelta.y !== 0) cal.toggleUntilAmPm()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Quick text entry
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 5
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 26
+                            radius: 6
+                            color: "#1e1e2e"
+                            border.color: cal.untilErrorText.length > 0
+                                ? cal.accentPink
+                                : (untilQuickInput.activeFocus ? cal.accentBlue : cal.surface1)
+                            border.width: 1
+
+                            Text {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                text: "Type e.g. 9:00 PM, 11:29am, 21:00"
+                                color: cal.textMuted
+                                font.pixelSize: Theme.fontSizeSecondary
+                                elide: Text.ElideRight
+                                visible: untilQuickInput.text.length === 0 && !untilQuickInput.activeFocus
+                            }
+
+                            TextInput {
+                                id: untilQuickInput
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                verticalAlignment: Text.AlignVCenter
+                                color: cal.textMain
+                                selectionColor: cal.accentBlue
+                                selectedTextColor: cal.textOnAccent
+                                font.pixelSize: Theme.fontSizeSecondary
+                                clip: true
+                                onTextChanged: {
+                                    if (cal.untilErrorText.length > 0) cal.untilErrorText = ""
+                                }
+                                onAccepted: {
+                                    if (cal.submitUntilQuickInput(text)) {
+                                        text = ""
+                                        focus = false
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            implicitWidth: 40
+                            implicitHeight: 26
+                            radius: 6
+                            color: setTimeHover.containsMouse ? cal.surface1 : cal.surface0
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "Set"
+                                color: cal.textMain
+                                font.pixelSize: Theme.fontSizeSecondary
+                                font.bold: true
+                            }
+
+                            MouseArea {
+                                id: setTimeHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (untilQuickInput.text.trim().length > 0) {
+                                        if (cal.submitUntilQuickInput(untilQuickInput.text)) {
+                                            untilQuickInput.text = ""
+                                            untilQuickInput.focus = false
+                                        }
+                                    } else {
+                                        cal.applyUntilSelection(false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: cal.untilErrorText.length > 0
+                        text: cal.untilErrorText
+                        color: cal.accentPink
+                        font.pixelSize: Theme.fontSizeSmall
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: cal.untilTargetPreview(calClock.date, cal.untilHour24, cal.untilMinute)
+                        color: cal.accentPink
+                        font.pixelSize: Theme.fontSizeSecondary
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                }
+
                 // Controls
                 RowLayout {
                     Layout.fillWidth: true
@@ -983,6 +1693,9 @@ PanelWindow {
                                 if (!cal.timerService) return
                                 if (cal.timerService.timerRunning) {
                                     cal.timerService.pauseTimer()
+                                } else if (!cal.timerService.timerActive && cal.timerMode === "until") {
+                                    cal.timerService.startTimerUntil(cal.untilHour24, cal.untilMinute)
+                                    timerRing.requestPaint()
                                 } else {
                                     cal.timerService.startTimer()
                                 }

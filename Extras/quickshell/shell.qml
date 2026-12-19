@@ -41,6 +41,39 @@ ShellRoot {
         Quickshell.execDetached(["dwlmsg", "-s", "-t", String(tagIndex)])
     }
 
+    function cycleTag(monData, step) {
+        if (!monData || step === 0) return
+        let dir = step > 0 ? 1 : -1
+        let active = monData.active || 0
+        let occ = monData.occ || 0
+        let urgent = monData.urgent || 0
+        let mask = active | occ | urgent
+
+        let visibleTags = []
+        for (let i = 0; i < 9; i++) {
+            if ((mask & (1 << i)) !== 0) visibleTags.push(i)
+        }
+
+        let currentTag = -1
+        for (let i = 0; i < 9; i++) {
+            if ((active & (1 << i)) !== 0) {
+                currentTag = i
+                break
+            }
+        }
+        if (currentTag === -1) currentTag = visibleTags.length > 0 ? visibleTags[0] : 0
+
+        if (visibleTags.length > 1) {
+            let pos = visibleTags.indexOf(currentTag)
+            if (pos === -1) pos = 0
+            let nextPos = (pos + dir + visibleTags.length) % visibleTags.length
+            root.switchTag(visibleTags[nextPos])
+        } else {
+            let nextTag = (currentTag + dir + 9) % 9
+            root.switchTag(nextTag)
+        }
+    }
+
     function cycleLayout(currentSym) {
         // Cycles: []= (0) -> ><> (1) -> [M] (2) -> []= (0)
         let nextIdx = 0
@@ -448,6 +481,7 @@ ShellRoot {
 
                 // SketchyBar-style shared track for DWL workspace pills
                 Rectangle {
+                    id: workspacesTrack
                     visible: (monData.active | monData.occ | monData.urgent) !== 0
                     implicitWidth: workspacesRow.implicitWidth + 10
                     implicitHeight: Theme.barHeight - 8
@@ -455,6 +489,39 @@ ShellRoot {
                     color: "#181825"
                     border.width: 1
                     border.color: "#313244"
+
+                    property int wheelAccum: 0
+
+                    Timer {
+                        id: wheelResetTimer
+                        interval: 250
+                        repeat: false
+                        onTriggered: workspacesTrack.wheelAccum = 0
+                    }
+
+                    WheelHandler {
+                        id: workspacesWheel
+                        orientation: Qt.Vertical
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: event => {
+                            let dy = event.angleDelta.y
+                            if (dy === 0) return
+                            // Flip sign if opposite direction accumulated
+                            if ((workspacesTrack.wheelAccum > 0 && dy < 0) || (workspacesTrack.wheelAccum < 0 && dy > 0)) {
+                                workspacesTrack.wheelAccum = 0
+                            }
+                            workspacesTrack.wheelAccum += dy
+                            wheelResetTimer.restart()
+                            if (Math.abs(workspacesTrack.wheelAccum) >= 120) {
+                                // Wheel up (positive dy) -> previous tag (-1); wheel down (negative dy) -> next tag (+1)
+                                let step = workspacesTrack.wheelAccum > 0 ? -1 : 1
+                                workspacesTrack.wheelAccum = 0
+                                wheelResetTimer.stop()
+                                root.cycleTag(barWindow.monData, step)
+                            }
+                            event.accepted = true
+                        }
+                    }
 
                     RowLayout {
                         id: workspacesRow
@@ -876,11 +943,50 @@ ShellRoot {
                 Rectangle {
                     id: clockPill
                     property bool showTimerOnHover: clockMouse.containsMouse && timerService.anyActive
+                    readonly property bool alarmRinging: Boolean(timerService.alarmRinging)
+                    readonly property color alarmColor: timerService.alarmSource === "pomo" ? "#f38ba8" : "#fab387"
+                    property real alarmPulse: 0.0
+
+                    SequentialAnimation on alarmPulse {
+                        running: clockPill.alarmRinging
+                        loops: Animation.Infinite
+                        NumberAnimation {
+                            from: 0.0
+                            to: 1.0
+                            duration: 650
+                            easing.type: Easing.InOutSine
+                        }
+                        NumberAnimation {
+                            from: 1.0
+                            to: 0.0
+                            duration: 650
+                            easing.type: Easing.InOutSine
+                        }
+                    }
 
                     implicitWidth: Math.max(clockCol.implicitWidth, normalTimeMetrics.width, normalDateMetrics.width) + 20
                     implicitHeight: Math.min(Theme.barHeight - 4, Math.max(Theme.barHeight - 6, clockCol.implicitHeight + 10))
                     radius: 7
-                    color: root.calendarOpen ? "#45475a" : (clockMouse.containsMouse ? "#252536" : "transparent")
+                    color: {
+                        if (clockPill.alarmRinging) {
+                            return Qt.rgba(
+                                clockPill.alarmColor.r,
+                                clockPill.alarmColor.g,
+                                clockPill.alarmColor.b,
+                                (clockMouse.containsMouse ? 0.28 : 0.16) + 0.16 * clockPill.alarmPulse
+                            )
+                        }
+                        return root.calendarOpen ? "#45475a" : (clockMouse.containsMouse ? "#252536" : "transparent")
+                    }
+                    border.width: clockPill.alarmRinging ? 1.5 : 0
+                    border.color: clockPill.alarmRinging
+                        ? Qt.rgba(
+                            clockPill.alarmColor.r,
+                            clockPill.alarmColor.g,
+                            clockPill.alarmColor.b,
+                            0.45 + 0.55 * clockPill.alarmPulse
+                        )
+                        : "transparent"
 
                     TextMetrics {
                         id: normalTimeMetrics
@@ -899,7 +1005,7 @@ ShellRoot {
                     Canvas {
                         id: clockProgressCanvas
                         anchors.fill: parent
-                        visible: timerService.hasProgress
+                        visible: timerService.hasProgress && !clockPill.alarmRinging
                         antialiasing: true
 
                         property real progress: Math.max(0, Math.min(1, timerService.barProgress))
@@ -1020,8 +1126,13 @@ ShellRoot {
                         spacing: 1
 
                         Text {
-                            text: clockPill.showTimerOnHover ? timerService.barTimeText : Qt.formatDateTime(clock.date, "hh:mm AP")
-                            color: "#cdd6f4"
+                            text: {
+                                if (clockPill.alarmRinging) {
+                                    return clockMouse.containsMouse ? "󰀠 Alarm" : Qt.formatDateTime(clock.date, "hh:mm AP")
+                                }
+                                return clockPill.showTimerOnHover ? timerService.barTimeText : Qt.formatDateTime(clock.date, "hh:mm AP")
+                            }
+                            color: (clockPill.alarmRinging && clockMouse.containsMouse) ? clockPill.alarmColor : "#cdd6f4"
                             font.pixelSize: Theme.fontSizeTitle - 1
                             font.bold: true
                             lineHeight: 0.95
@@ -1029,8 +1140,17 @@ ShellRoot {
                         }
 
                         Text {
-                            text: clockPill.showTimerOnHover ? timerService.barLabel : Qt.formatDateTime(clock.date, "ddd, MMM d")
+                            text: {
+                                if (clockPill.alarmRinging) {
+                                    if (clockMouse.containsMouse) {
+                                        return timerService.alarmSource === "pomo" ? "Pomodoro" : (timerService.alarmSource === "timer" ? "Timer" : "Ringing")
+                                    }
+                                    return "󰀠 Alarm"
+                                }
+                                return clockPill.showTimerOnHover ? timerService.barLabel : Qt.formatDateTime(clock.date, "ddd, MMM d")
+                            }
                             color: {
+                                if (clockPill.alarmRinging) return clockPill.alarmColor
                                 if (!clockPill.showTimerOnHover) return "#a6adc8"
                                 if (timerService.barMode === "stopwatch") return timerService.barRunning ? "#89b4fa" : Qt.rgba(0.537, 0.706, 0.980, 0.75)
                                 if (timerService.barPhase === "shortBreak" || timerService.barPhase === "longBreak") {
@@ -1039,6 +1159,7 @@ ShellRoot {
                                 return timerService.barRunning ? "#f38ba8" : Qt.rgba(0.953, 0.545, 0.659, 0.75)
                             }
                             font.pixelSize: Theme.fontSizeSecondary - 1
+                            font.bold: clockPill.alarmRinging
                             lineHeight: 0.95
                             Layout.alignment: Qt.AlignHCenter
                         }
@@ -1081,9 +1202,22 @@ ShellRoot {
 
     // --- Calendar Popup ---
     CalendarPopup {
+        id: calendarPopup
         open: root.calendarOpen
         timerService: timerService
         onCloseRequested: root.calendarOpen = false
+    }
+
+    // --- Always-on-top Alarm Alert Overlay ---
+    AlarmOverlay {
+        timerService: timerService
+        onOpenRequested: {
+            if (timerService.alarmSource === "pomo") calendarPopup.activeTab = 1
+            else if (timerService.alarmSource === "timer") calendarPopup.activeTab = 2
+            root.panelOpen = false
+            root.notificationsOpen = false
+            root.calendarOpen = true
+        }
     }
 
     // --- Notifications ---

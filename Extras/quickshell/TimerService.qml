@@ -7,8 +7,27 @@ Item {
 
     // Notification / sound config
     property bool soundEnabled: true
+    property string alarmSound: "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
     property string completionSound: "/usr/share/sounds/freedesktop/stereo/complete.oga"
     property string fallbackSound: "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
+
+    // --- Alarm & Snooze State ---
+    property bool alarmRinging: false
+    property string alarmSource: "" // "" | "pomo" | "timer"
+    property string alarmTitle: ""
+    property string alarmBody: ""
+    property int alarmSnoozeCount: 0
+    property int defaultSnoozeMinutes: 5
+    property real alarmStartedAtMs: 0
+    property bool alarmRepeatSound: true
+    property int alarmRepeatIntervalMs: 5000
+    property bool pomoSnoozeActive: false
+
+    property int _alarmSoundMaxDurationMs: 5 * 60 * 1000
+    property bool _alarmSoundCapped: false
+    property string _snoozedPomoTitle: ""
+    property string _snoozedPomoBody: ""
+    property bool _timerSnoozeActive: false
 
     // --- Pomodoro ---
     property int pomoWorkMinutes: 25
@@ -30,9 +49,11 @@ Item {
     readonly property bool pomoActive: pomoRunning
         || (pomoTotalMs > 0 && pomoRemainingMs < pomoTotalMs)
 
-    // --- Timer (countdown) ---
+    // --- Timer (countdown & until target wall-clock time) ---
     property int timerSetSeconds: 300
     property bool timerRunning: false
+    property bool timerUntilActive: false
+    property real timerTargetMs: 0
     property real timerTotalMs: 300 * 1000
     property real timerRemainingMs: 300 * 1000
 
@@ -43,6 +64,9 @@ Item {
         : 0
     readonly property bool timerActive: timerRunning
         || (timerTotalMs > 0 && timerRemainingMs < timerTotalMs)
+    readonly property string timerTargetText: timerUntilActive && timerTargetMs > 0
+        ? _formatClockTime(timerTargetMs)
+        : ""
 
     // --- Stopwatch ---
     property bool stopwatchRunning: false
@@ -97,14 +121,20 @@ Item {
     }
 
     readonly property string barLabel: {
+        if (root.alarmRinging) {
+            if (root.alarmSource === "pomo") return "Focus · ringing"
+            if (root.alarmSource === "timer") return "Timer · ringing"
+            return "Alarm"
+        }
         if (barMode === "none") return ""
         let label = ""
         if (barMode === "pomo") {
-            if (pomoPhase === "shortBreak") label = "Break"
+            if (root.pomoSnoozeActive) label = "Snooze"
+            else if (pomoPhase === "shortBreak") label = "Break"
             else if (pomoPhase === "longBreak") label = "Long Break"
             else label = "Focus"
         } else if (barMode === "timer") {
-            label = "Timer"
+            label = root.timerUntilActive ? "Until" : "Timer"
         } else if (barMode === "stopwatch") {
             label = "Watch"
         }
@@ -112,12 +142,21 @@ Item {
     }
 
     readonly property string barHoverText: {
+        if (root.alarmRinging) {
+            let base = root.alarmTitle.length > 0 ? root.alarmTitle : "Alarm ringing"
+            if (root.alarmBody.length > 0) return base + " · " + root.alarmBody
+            return base
+        }
         if (barMode === "none") return ""
         let label = ""
         if (barMode === "pomo") {
-            label = pomoPhaseLabel(pomoPhase)
+            label = root.pomoSnoozeActive
+                ? (pomoPhaseLabel(pomoPhase) + " (snoozed)")
+                : pomoPhaseLabel(pomoPhase)
         } else if (barMode === "timer") {
-            label = "Timer"
+            label = root.timerUntilActive && root.timerTargetText.length > 0
+                ? ("Until " + root.timerTargetText)
+                : "Timer"
         } else if (barMode === "stopwatch") {
             label = "Stopwatch"
         }
@@ -150,7 +189,11 @@ Item {
             }
 
             if (root.timerRunning) {
-                root.timerRemainingMs -= delta
+                if (root.timerUntilActive && root.timerTargetMs > 0) {
+                    root.timerRemainingMs = root.timerTargetMs - now
+                } else {
+                    root.timerRemainingMs -= delta
+                }
                 if (root.timerRemainingMs <= 0) {
                     root._finishTimer()
                 }
@@ -159,9 +202,40 @@ Item {
             if (root.pomoRunning) {
                 root.pomoRemainingMs -= delta
                 if (root.pomoRemainingMs <= 0) {
-                    root._advancePomoPhase(true)
+                    if (root.pomoSnoozeActive) {
+                        root.pomoRunning = false
+                        root.pomoRemainingMs = 0
+                        let title = root._snoozedPomoTitle.length > 0
+                            ? root._snoozedPomoTitle
+                            : "Pomodoro alert"
+                        let body = root._snoozedPomoBody.length > 0
+                            ? root._snoozedPomoBody
+                            : ("Next: " + root.pomoPhaseLabel(root.pomoPhase))
+                        root._triggerAlarm("pomo", title, body, true)
+                    } else {
+                        root._advancePomoPhase(true)
+                    }
                 }
             }
+        }
+    }
+
+    Timer {
+        id: alarmSoundTimer
+        interval: Math.max(1000, root.alarmRepeatIntervalMs)
+        repeat: true
+        running: root.alarmRinging
+            && root.alarmRepeatSound
+            && root.soundEnabled
+            && !root._alarmSoundCapped
+
+        onTriggered: {
+            if (root.alarmStartedAtMs > 0
+                && (Date.now() - root.alarmStartedAtMs) >= root._alarmSoundMaxDurationMs) {
+                root._alarmSoundCapped = true
+                return
+            }
+            root._playAlarmSound()
         }
     }
 
@@ -213,20 +287,136 @@ Item {
         return root.pomoWorkMinutes * 60 * 1000
     }
 
-    function _notifyAndChime(title, body) {
+    function _formatClockTime(ms) {
+        if (ms <= 0) return ""
+        let target = new Date(ms)
+        let h24 = target.getHours()
+        let m = target.getMinutes()
+        let suffix = h24 >= 12 ? "PM" : "AM"
+        let h12 = h24 % 12
+        if (h12 === 0) h12 = 12
+        let text = h12 + ":" + _pad2(m) + " " + suffix
+        let now = new Date()
+        if (target.getFullYear() !== now.getFullYear()
+            || target.getMonth() !== now.getMonth()
+            || target.getDate() !== now.getDate()) {
+            text += " (tomorrow)"
+        }
+        return text
+    }
+
+    function _computeUntilTargetMs(hour24, minute) {
+        let h = root._clampInt(hour24, 0, 23)
+        let m = root._clampInt(minute, 0, 59)
+        let now = new Date()
+        let target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0, 0)
+        if (target.getTime() <= now.getTime()) {
+            target.setDate(target.getDate() + 1)
+        }
+        return target.getTime()
+    }
+
+    function computeUntilSeconds(hour24, minute) {
+        let nowMs = Date.now()
+        let targetMs = root._computeUntilTargetMs(hour24, minute)
+        let diffSec = Math.ceil((targetMs - nowMs) / 1000)
+        return Math.max(1, Math.min(86400, diffSec))
+    }
+
+    function _playAlarmSound() {
+        if (!root.soundEnabled) return
+        let snd = root.alarmSound && root.alarmSound.length > 0
+            ? root.alarmSound
+            : (root.completionSound && root.completionSound.length > 0
+                ? root.completionSound
+                : root.fallbackSound)
+        Quickshell.execDetached(["pw-play", snd])
+    }
+
+    function _triggerAlarm(source, title, body, preserveSnoozeCount) {
+        root.alarmSource = source
+        root.alarmTitle = title
+        root.alarmBody = body
+        if (!preserveSnoozeCount) {
+            root.alarmSnoozeCount = 0
+        }
+        root.alarmStartedAtMs = Date.now()
+        root._alarmSoundCapped = false
+        root.alarmRinging = true
+
         Quickshell.execDetached([
             "notify-send",
+            "-u", "critical",
             "-a", "Quickshell Timer",
             "-i", "alarm-symbolic",
             title,
             body
         ])
-        if (root.soundEnabled) {
-            let snd = root.completionSound && root.completionSound.length > 0
-                ? root.completionSound
-                : root.fallbackSound
-            Quickshell.execDetached(["pw-play", snd])
+        root._playAlarmSound()
+    }
+
+    function dismissAlarm() {
+        root.alarmRinging = false
+        root.alarmSource = ""
+        root.alarmTitle = ""
+        root.alarmBody = ""
+        root.alarmSnoozeCount = 0
+        root.alarmStartedAtMs = 0
+        root._alarmSoundCapped = false
+        root.pomoSnoozeActive = false
+        root._snoozedPomoTitle = ""
+        root._snoozedPomoBody = ""
+        root._timerSnoozeActive = false
+        alarmSoundTimer.stop()
+    }
+
+    function snoozeAlarm(minutes) {
+        let source = root.alarmSource
+        if (source !== "timer" && source !== "pomo") {
+            root.dismissAlarm()
+            return
         }
+        let minVal = (minutes === undefined || minutes === null || isNaN(Number(minutes)))
+            ? root.defaultSnoozeMinutes
+            : Number(minutes)
+        let clampedMin = root._clampInt(minVal, 1, 60)
+        let durMs = clampedMin * 60 * 1000
+
+        let prevTitle = root.alarmTitle
+        let prevBody = root.alarmBody
+        let nextCount = root.alarmSnoozeCount + 1
+
+        root.alarmRinging = false
+        root.alarmStartedAtMs = 0
+        root._alarmSoundCapped = false
+        alarmSoundTimer.stop()
+        root.alarmSnoozeCount = nextCount
+        root.alarmTitle = ""
+        root.alarmBody = ""
+        root.alarmSource = ""
+
+        if (source === "timer") {
+            root._timerSnoozeActive = true
+            root.timerUntilActive = false
+            root.timerTargetMs = 0
+            root.timerSetSeconds = clampedMin * 60
+            root.timerTotalMs = durMs
+            root.timerRemainingMs = durMs
+            root._lastTickMs = Date.now()
+            root.timerRunning = true
+        } else if (source === "pomo") {
+            root.pomoSnoozeActive = true
+            root._snoozedPomoTitle = prevTitle
+            root._snoozedPomoBody = prevBody
+            root.pomoTotalMs = durMs
+            root.pomoRemainingMs = durMs
+            root._lastTickMs = Date.now()
+            root.pomoRunning = true
+        }
+    }
+
+    function _notifyAndChime(title, body) {
+        root._triggerAlarm("", title, body, false)
     }
 
     // --- Pomodoro Controls ---
@@ -261,7 +451,7 @@ Item {
             let title = prevPhase === "work" ? "Focus session complete" : "Break is over"
             let body = "Next: " + root.pomoPhaseLabel(nextPhase)
                 + " (" + root.formatCountdown(Math.round(durMs / 1000)) + ")"
-            root._notifyAndChime(title, body)
+            root._triggerAlarm("pomo", title, body, false)
         }
     }
 
@@ -281,6 +471,9 @@ Item {
 
     function resetPomo() {
         root.pomoRunning = false
+        root.pomoSnoozeActive = false
+        root._snoozedPomoTitle = ""
+        root._snoozedPomoBody = ""
         root.pomoPhase = "work"
         root.pomoCycle = 1
         let dur = root._pomoDurationMs("work")
@@ -289,6 +482,9 @@ Item {
     }
 
     function skipPomoPhase() {
+        root.pomoSnoozeActive = false
+        root._snoozedPomoTitle = ""
+        root._snoozedPomoBody = ""
         root._advancePomoPhase(false)
         if (root.pomoRunning) {
             root._lastTickMs = Date.now()
@@ -313,18 +509,31 @@ Item {
 
     // --- Timer Controls ---
     function _finishTimer() {
+        let wasUntil = root.timerUntilActive
+        let targetLabel = root.timerTargetText
+        let wasSnooze = root._timerSnoozeActive
+        let durSec = root.timerSetSeconds
+
         root.timerRunning = false
-        let totalDur = root.timerSetSeconds * 1000
+        root.timerUntilActive = false
+        root.timerTargetMs = 0
+        root._timerSnoozeActive = false
+
+        let totalDur = durSec * 1000
         root.timerTotalMs = totalDur
         root.timerRemainingMs = totalDur
-        root._notifyAndChime(
-            "Timer finished",
-            root.formatCountdown(root.timerSetSeconds) + " countdown complete"
-        )
+
+        let body = wasUntil && targetLabel.length > 0
+            ? ("Reached " + targetLabel)
+            : (root.formatCountdown(durSec) + " countdown complete")
+        root._triggerAlarm("timer", "Timer finished", body, wasSnooze)
     }
 
     function startTimer(seconds) {
+        root.timerUntilActive = false
+        root.timerTargetMs = 0
         if (seconds !== undefined && Number(seconds) > 0) {
+            root._timerSnoozeActive = false
             let clamped = root._clampInt(seconds, 1, 86399)
             root.timerSetSeconds = clamped
             root.timerTotalMs = clamped * 1000
@@ -338,12 +547,46 @@ Item {
         root.timerRunning = true
     }
 
+    function setTimerUntil(hour24, minute) {
+        if (root.timerRunning) return
+        let nowMs = Date.now()
+        let targetMs = root._computeUntilTargetMs(hour24, minute)
+        let diffMs = Math.max(1000, targetMs - nowMs)
+        let sec = Math.max(1, Math.min(86400, Math.ceil(diffMs / 1000)))
+        root._timerSnoozeActive = false
+        root.timerTargetMs = targetMs
+        root.timerUntilActive = true
+        root.timerSetSeconds = sec
+        root.timerTotalMs = diffMs
+        root.timerRemainingMs = diffMs
+    }
+
+    function startTimerUntil(hour24, minute) {
+        let nowMs = Date.now()
+        let targetMs = root._computeUntilTargetMs(hour24, minute)
+        let diffMs = Math.max(1000, targetMs - nowMs)
+        let sec = Math.max(1, Math.min(86400, Math.ceil(diffMs / 1000)))
+        root._timerSnoozeActive = false
+        root.timerTargetMs = targetMs
+        root.timerUntilActive = true
+        root.timerSetSeconds = sec
+        root.timerTotalMs = diffMs
+        root.timerRemainingMs = diffMs
+        root._lastTickMs = nowMs
+        root.timerRunning = true
+    }
+
     function pauseTimer() {
         root.timerRunning = false
+        root.timerUntilActive = false
+        root.timerTargetMs = 0
     }
 
     function resetTimer() {
         root.timerRunning = false
+        root.timerUntilActive = false
+        root.timerTargetMs = 0
+        root._timerSnoozeActive = false
         let total = root.timerSetSeconds * 1000
         root.timerTotalMs = total
         root.timerRemainingMs = total
@@ -352,6 +595,9 @@ Item {
     function setTimerDuration(seconds) {
         let clamped = root._clampInt(seconds, 1, 86399)
         root.timerSetSeconds = clamped
+        root.timerUntilActive = false
+        root.timerTargetMs = 0
+        root._timerSnoozeActive = false
         if (!root.timerRunning) {
             root.timerTotalMs = clamped * 1000
             root.timerRemainingMs = clamped * 1000
