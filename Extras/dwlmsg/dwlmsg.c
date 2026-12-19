@@ -82,6 +82,7 @@ dwl_ipc_output_toggle_visibility(void *data, struct zdwl_ipc_output_v2 *dwl_ipc_
 	char *oname = data;
 	if (oname) printf("%s ", oname);
 	printf("toggle\n");
+	fflush(stdout);
 }
 
 static void
