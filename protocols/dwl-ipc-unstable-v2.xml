@@ -19,7 +19,7 @@ I would probably just submit raphi's patchset but I don't think that would be po
       reset.
   </description>
 
-  <interface name="zdwl_ipc_manager_v2" version="2">
+  <interface name="zdwl_ipc_manager_v2" version="3">
     <description summary="manage dwl state">
       This interface is exposed as a global in wl_registry.
 
@@ -60,7 +60,7 @@ I would probably just submit raphi's patchset but I don't think that would be po
     </event>
   </interface>
 
-  <interface name="zdwl_ipc_output_v2" version="2">
+  <interface name="zdwl_ipc_output_v2" version="3">
     <description summary="control dwl output">
       Observe and control a dwl output.
 
@@ -186,6 +186,15 @@ I would probably just submit raphi's patchset but I don't think that would be po
       <arg name="y" type="int" summary="Y coordinate of the focused client"/>
       <arg name="width" type="int" summary="Width of the focused client"/>
       <arg name="height" type="int" summary="Height of the focused client"/>
+    </event>
+
+    <!-- Version 3 -->
+    <event name="tag_appids" since="3">
+      <description summary="Send appids of clients on a tag">
+          Sends the tab-delimited app_ids of clients on the specified tag.
+      </description>
+      <arg name="tag" type="uint" summary="Index of the tag"/>
+      <arg name="appids" type="string" summary="Tab-delimited list of client app_ids"/>
     </event>
   </interface>
 </protocol>

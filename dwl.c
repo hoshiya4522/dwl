@@ -1947,13 +1947,17 @@ dwl_ipc_output_printstatus_to(DwlIpcOutput *ipc_output)
 	Monitor *monitor = ipc_output->mon;
 	Client *c, *focused;
 	int tagmask, state, numclients, is_focused_client, tag;
-	const char *title, *appid;
+	const char *title, *appid, *cappid;
+	char appids[2048];
+	size_t appids_len, len;
 	focused = focustop(monitor);
 	zdwl_ipc_output_v2_send_active(ipc_output->resource, monitor == selmon);
 
 	for (tag = 0 ; tag < TAGCOUNT; tag++) {
 		numclients = state = is_focused_client = 0;
 		tagmask = 1 << tag;
+		appids[0] = '\0';
+		appids_len = 0;
 		if ((tagmask & monitor->tagset[monitor->seltags]) != 0)
 			state |= ZDWL_IPC_OUTPUT_V2_TAG_STATE_ACTIVE;
 
@@ -1967,9 +1971,28 @@ dwl_ipc_output_printstatus_to(DwlIpcOutput *ipc_output)
 			if (c->isurgent)
 				state |= ZDWL_IPC_OUTPUT_V2_TAG_STATE_URGENT;
 
+			if (wl_resource_get_version(ipc_output->resource) >= ZDWL_IPC_OUTPUT_V2_TAG_APPIDS_SINCE_VERSION) {
+				cappid = client_get_appid(c);
+				if (cappid && cappid[0] != '\0') {
+					len = strlen(cappid);
+					if (appids_len > 0 && appids_len + 1 + len < sizeof(appids)) {
+						appids[appids_len++] = '\t';
+						memcpy(appids + appids_len, cappid, len);
+						appids_len += len;
+						appids[appids_len] = '\0';
+					} else if (appids_len == 0 && len < sizeof(appids)) {
+						memcpy(appids, cappid, len);
+						appids_len = len;
+						appids[appids_len] = '\0';
+					}
+				}
+			}
+
 			numclients++;
 		}
 		zdwl_ipc_output_v2_send_tag(ipc_output->resource, tag, state, numclients, is_focused_client);
+		if (wl_resource_get_version(ipc_output->resource) >= ZDWL_IPC_OUTPUT_V2_TAG_APPIDS_SINCE_VERSION)
+			zdwl_ipc_output_v2_send_tag_appids(ipc_output->resource, tag, appids);
 	}
 	title = focused ? client_get_title(focused) : "";
 	appid = focused ? client_get_appid(focused) : "";
@@ -3525,7 +3548,7 @@ setup(void)
 	text_input_manager = wlr_text_input_manager_v3_create(dpy);
 	input_method_relay = input_method_relay_create();
 
-	wl_global_create(dpy, &zdwl_ipc_manager_v2_interface, 2, NULL, dwl_ipc_manager_bind);
+	wl_global_create(dpy, &zdwl_ipc_manager_v2_interface, 3, NULL, dwl_ipc_manager_bind);
 
 	/* Make sure XWayland clients don't connect to the parent X server,
 	 * e.g when running in the x11 backend or the wayland backend and the
