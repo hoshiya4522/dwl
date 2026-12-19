@@ -944,7 +944,9 @@ ShellRoot {
                     id: clockPill
                     property bool showTimerOnHover: clockMouse.containsMouse && timerService.anyActive
                     readonly property bool alarmRinging: Boolean(timerService.alarmRinging)
-                    readonly property color alarmColor: timerService.alarmSource === "pomo" ? "#f38ba8" : "#fab387"
+                    readonly property color alarmColor: timerService.alarmSource === "pomo"
+                        ? "#f38ba8"
+                        : (timerService.alarmSource === "alarm" ? "#f9e2af" : "#fab387")
                     property real alarmPulse: 0.0
 
                     SequentialAnimation on alarmPulse {
@@ -1143,12 +1145,21 @@ ShellRoot {
                             text: {
                                 if (clockPill.alarmRinging) {
                                     if (clockMouse.containsMouse) {
-                                        return timerService.alarmSource === "pomo" ? "Pomodoro" : (timerService.alarmSource === "timer" ? "Timer" : "Ringing")
+                                        if (timerService.alarmSource === "pomo") return "Pomodoro"
+                                        if (timerService.alarmSource === "timer") return "Timer"
+                                        if (timerService.alarmSource === "alarm") {
+                                            return (timerService.alarmTitle && String(timerService.alarmTitle).trim().length > 0)
+                                                ? String(timerService.alarmTitle).trim()
+                                                : "Alarm"
+                                        }
+                                        return "Ringing"
                                     }
                                     return "󰀠 Alarm"
                                 }
                                 return clockPill.showTimerOnHover ? timerService.barLabel : Qt.formatDateTime(clock.date, "ddd, MMM d")
                             }
+                            elide: Text.ElideRight
+                            Layout.maximumWidth: 110
                             color: {
                                 if (clockPill.alarmRinging) return clockPill.alarmColor
                                 if (!clockPill.showTimerOnHover) return "#a6adc8"
@@ -1214,6 +1225,7 @@ ShellRoot {
         onOpenRequested: {
             if (timerService.alarmSource === "pomo") calendarPopup.activeTab = 1
             else if (timerService.alarmSource === "timer") calendarPopup.activeTab = 2
+            else if (timerService.alarmSource === "alarm") calendarPopup.activeTab = 4
             root.panelOpen = false
             root.notificationsOpen = false
             root.calendarOpen = true

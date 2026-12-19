@@ -12,8 +12,10 @@ PanelWindow {
     readonly property bool ringing: timerService !== null && Boolean(timerService.alarmRinging)
     readonly property string alarmSource: timerService ? String(timerService.alarmSource || "") : ""
     readonly property bool isPomo: alarmSource === "pomo"
-    readonly property string sourceLabel: isPomo ? "Pomodoro" : (alarmSource === "timer" ? "Timer" : "Alarm")
-    readonly property color accentColor: isPomo ? "#f38ba8" : "#fab387"
+    readonly property bool isTimer: alarmSource === "timer"
+    readonly property bool isAlarm: alarmSource === "alarm"
+    readonly property string sourceLabel: isPomo ? "Pomodoro" : (isTimer ? "Timer" : "Alarm")
+    readonly property color accentColor: isPomo ? "#f38ba8" : (isAlarm ? "#f9e2af" : "#fab387")
     readonly property int snoozeCount: timerService ? Number(timerService.alarmSnoozeCount || 0) : 0
     readonly property string titleText: {
         if (timerService && timerService.alarmTitle && String(timerService.alarmTitle).length > 0) {
