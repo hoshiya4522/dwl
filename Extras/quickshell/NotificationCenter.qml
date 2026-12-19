@@ -117,7 +117,7 @@ PanelWindow {
                     Text {
                         text: "Notifications"
                         color: "#cdd6f4"
-                        font.pixelSize: 15
+                        font.pixelSize: Theme.fontSizeTitle + 1
                         font.bold: true
                         Layout.fillWidth: true
                     }
@@ -134,7 +134,7 @@ PanelWindow {
                             anchors.centerIn: parent
                             text: String(nc.items.length)
                             color: "#a6adc8"
-                            font.pixelSize: 10
+                            font.pixelSize: Theme.fontSizeSmall
                             font.bold: true
                         }
                     }
@@ -156,13 +156,13 @@ PanelWindow {
                             Text {
                                 text: nc.isDnd ? "󰂛" : "󰂚"
                                 color: nc.isDnd ? "#181825" : "#cdd6f4"
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.fontSize
                             }
 
                             Text {
                                 text: nc.isDnd ? "DND On" : "DND"
                                 color: nc.isDnd ? "#181825" : "#a6adc8"
-                                font.pixelSize: 11
+                                font.pixelSize: Theme.fontSizeSecondary
                                 font.bold: nc.isDnd
                             }
                         }
@@ -193,7 +193,7 @@ PanelWindow {
                             anchors.centerIn: parent
                             text: "Clear All"
                             color: (nc.items.length > 0 && clearArea.containsMouse) ? "#f38ba8" : "#a6adc8"
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.fontSizeSecondary
                         }
 
                         MouseArea {
@@ -229,7 +229,7 @@ PanelWindow {
                     Text {
                         text: nc.isDnd ? "󰂛" : "󰂚"
                         color: "#45475a"
-                        font.pixelSize: 28
+                        font.pixelSize: Theme.fontSizeDisplay
                         horizontalAlignment: Text.AlignHCenter
                         Layout.fillWidth: true
                     }
@@ -237,7 +237,7 @@ PanelWindow {
                     Text {
                         text: nc.isDnd ? "Do Not Disturb is on" : "No notifications"
                         color: "#6c7086"
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.fontSize
                         horizontalAlignment: Text.AlignHCenter
                         Layout.fillWidth: true
                     }
@@ -312,7 +312,7 @@ PanelWindow {
                             Text {
                                 text: histCard.modelData.appName || "Notification"
                                 color: "#a6adc8"
-                                font.pixelSize: 10
+                                font.pixelSize: Theme.fontSizeSmall
                                 font.bold: true
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
@@ -321,7 +321,7 @@ PanelWindow {
                             Text {
                                 text: nc.formatRelativeTime(histCard.modelData.timestamp, nc.nowMs)
                                 color: "#6c7086"
-                                font.pixelSize: 10
+                                font.pixelSize: Theme.fontSizeSmall
                             }
 
                             Rectangle {
@@ -334,7 +334,7 @@ PanelWindow {
                                     anchors.centerIn: parent
                                     text: "×"
                                     color: removeArea.containsMouse ? "#f38ba8" : "#6c7086"
-                                    font.pixelSize: 13
+                                    font.pixelSize: Theme.fontSize
                                     font.bold: true
                                 }
 
@@ -357,7 +357,7 @@ PanelWindow {
                             visible: text.length > 0
                             text: histCard.modelData.summary
                             color: "#cdd6f4"
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.fontSize
                             font.bold: true
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
@@ -369,7 +369,7 @@ PanelWindow {
                             text: histCard.modelData.body
                             textFormat: Text.AutoText
                             color: "#bac2de"
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.fontSizeSecondary
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
@@ -400,7 +400,7 @@ PanelWindow {
                                         anchors.centerIn: parent
                                         text: histActBtn.modelData.text
                                         color: "#cdd6f4"
-                                        font.pixelSize: 10
+                                        font.pixelSize: Theme.fontSizeSmall
                                     }
 
                                     MouseArea {

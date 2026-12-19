@@ -17,6 +17,8 @@ Item {
     property int maxHistory: 100
     property int maxPopups: 5
     property int defaultTimeoutMs: 5000
+    property bool soundEnabled: true
+    property string notificationSound: "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
 
     // Internal map from String(notification.id) -> live Notification object
     property var _liveNotifications: ({})
@@ -94,6 +96,7 @@ Item {
             timestamp: now,
             timeoutMs: timeoutMs,
             expiresAt: timeoutMs > 0 ? now + timeoutMs : 0,
+            isPersistent: timeoutMs <= 0,
             actions: actionsList,
             canAct: actionsList.length > 0,
             isRead: false
@@ -130,7 +133,7 @@ Item {
         root.history = nextHistory
         root.unreadCount += 1
 
-        // Show live popup unless Do Not Disturb is active
+        // Show live popup and play sound unless Do Not Disturb is active
         if (!root.dnd) {
             let nextPopups = root.activePopups.filter(item => item.id !== notifId)
             nextPopups.unshift(snap)
@@ -138,6 +141,7 @@ Item {
                 nextPopups = nextPopups.slice(0, root.maxPopups)
             }
             root.activePopups = nextPopups
+            root.playNotificationSound()
         }
     }
 
@@ -207,10 +211,22 @@ Item {
         }
     }
 
+    function playNotificationSound() {
+        if (root.dnd || !root.soundEnabled) return
+        if (!root.notificationSound || root.notificationSound.length === 0) return
+        Quickshell.execDetached(["pw-play", root.notificationSound])
+    }
+
     function dismissPopup(id) {
         let nextPopups = root.activePopups.filter(item => item.id !== id)
         if (nextPopups.length !== root.activePopups.length) {
             root.activePopups = nextPopups
+        }
+    }
+
+    function dismissAllPopups() {
+        if (root.activePopups.length > 0) {
+            root.activePopups = []
         }
     }
 

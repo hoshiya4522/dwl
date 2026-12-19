@@ -8,8 +8,11 @@ PanelWindow {
     id: popupWindow
 
     property var service: null
+    readonly property int cardWidth: 360
+    readonly property int rightGap: 10
+    readonly property int slideDistance: cardWidth + rightGap
 
-    visible: service !== null && service.activePopups && service.activePopups.length > 0
+    visible: popupModel.count > 0
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
@@ -20,12 +23,135 @@ PanelWindow {
     }
     margins {
         top: 42
-        right: 10
+        right: 0
     }
 
-    implicitWidth: 360
+    implicitWidth: cardWidth + rightGap
     implicitHeight: popupCol.implicitHeight
     color: "transparent"
+
+    ListModel {
+        id: popupModel
+    }
+
+    Connections {
+        target: popupWindow.service
+        function onActivePopupsChanged() {
+            popupWindow.syncPopups()
+        }
+    }
+
+    onServiceChanged: popupWindow.syncPopups()
+    Component.onCompleted: popupWindow.syncPopups()
+
+    function _toModelEntry(item) {
+        return {
+            notifId: Number(item.id),
+            appName: String(item.appName || ""),
+            appIcon: String(item.appIcon || ""),
+            summary: String(item.summary || ""),
+            body: String(item.body || ""),
+            image: String(item.image || ""),
+            urgency: Number(item.urgency !== undefined ? item.urgency : NotificationUrgency.Normal),
+            timestamp: Number(item.timestamp || 0),
+            timeoutMs: Number(item.timeoutMs || 0),
+            expiresAt: Number(item.expiresAt || 0),
+            isPersistent: item.isPersistent !== undefined ? Boolean(item.isPersistent) : (Number(item.timeoutMs || 0) <= 0),
+            canAct: Boolean(item.canAct),
+            actionsJson: JSON.stringify(item.actions || []),
+            closing: false
+        }
+    }
+
+    function syncPopups() {
+        if (!popupWindow.service) {
+            popupModel.clear()
+            return
+        }
+
+        let incoming = popupWindow.service.activePopups || []
+        let incomingById = ({})
+        for (let i = 0; i < incoming.length; i++) {
+            incomingById[String(incoming[i].id)] = incoming[i]
+        }
+
+        let existingIds = ({})
+        for (let i = 0; i < popupModel.count; i++) {
+            let entry = popupModel.get(i)
+            let key = String(entry.notifId)
+            existingIds[key] = true
+
+            if (incomingById[key] === undefined) {
+                if (!entry.closing) {
+                    popupModel.setProperty(i, "closing", true)
+                }
+            } else {
+                let updated = incomingById[key]
+                let nextActionsJson = JSON.stringify(updated.actions || [])
+                if (entry.closing) {
+                    popupModel.setProperty(i, "closing", false)
+                }
+                if (entry.appName !== String(updated.appName || "")) {
+                    popupModel.setProperty(i, "appName", String(updated.appName || ""))
+                }
+                if (entry.appIcon !== String(updated.appIcon || "")) {
+                    popupModel.setProperty(i, "appIcon", String(updated.appIcon || ""))
+                }
+                if (entry.summary !== String(updated.summary || "")) {
+                    popupModel.setProperty(i, "summary", String(updated.summary || ""))
+                }
+                if (entry.body !== String(updated.body || "")) {
+                    popupModel.setProperty(i, "body", String(updated.body || ""))
+                }
+                if (entry.image !== String(updated.image || "")) {
+                    popupModel.setProperty(i, "image", String(updated.image || ""))
+                }
+                let nextUrgency = Number(updated.urgency !== undefined ? updated.urgency : NotificationUrgency.Normal)
+                if (entry.urgency !== nextUrgency) {
+                    popupModel.setProperty(i, "urgency", nextUrgency)
+                }
+                if (entry.timeoutMs !== Number(updated.timeoutMs || 0)) {
+                    popupModel.setProperty(i, "timeoutMs", Number(updated.timeoutMs || 0))
+                }
+                if (entry.expiresAt !== Number(updated.expiresAt || 0)) {
+                    popupModel.setProperty(i, "expiresAt", Number(updated.expiresAt || 0))
+                }
+                if (entry.timestamp !== Number(updated.timestamp || 0)) {
+                    popupModel.setProperty(i, "timestamp", Number(updated.timestamp || 0))
+                }
+                let nextPersistent = updated.isPersistent !== undefined ? Boolean(updated.isPersistent) : (Number(updated.timeoutMs || 0) <= 0)
+                if (entry.isPersistent !== nextPersistent) {
+                    popupModel.setProperty(i, "isPersistent", nextPersistent)
+                }
+                if (entry.canAct !== Boolean(updated.canAct)) {
+                    popupModel.setProperty(i, "canAct", Boolean(updated.canAct))
+                }
+                if (entry.actionsJson !== nextActionsJson) {
+                    popupModel.setProperty(i, "actionsJson", nextActionsJson)
+                }
+            }
+        }
+
+        // Insert new popups from oldest to newest so index 0 matches activePopups[0]
+        for (let i = incoming.length - 1; i >= 0; i--) {
+            let item = incoming[i]
+            let key = String(item.id)
+            if (!existingIds[key]) {
+                popupModel.insert(0, popupWindow._toModelEntry(item))
+            }
+        }
+    }
+
+    function _finalizeRemove(id) {
+        let key = String(id)
+        for (let i = 0; i < popupModel.count; i++) {
+            let entry = popupModel.get(i)
+            if (String(entry.notifId) === key && entry.closing) {
+                popupModel.remove(i)
+                return
+            }
+        }
+    }
 
     function resolveIconSource(iconOrImage) {
         if (!iconOrImage || iconOrImage.length === 0) return ""
@@ -42,49 +168,201 @@ PanelWindow {
         return "#89b4fa"
     }
 
-    ColumnLayout {
+    Column {
         id: popupCol
-        width: parent.width
+        x: 0
+        width: popupWindow.cardWidth
         spacing: 8
 
+        move: Transition {
+            NumberAnimation {
+                properties: "y"
+                duration: 200
+                easing.type: Easing.OutCubic
+            }
+        }
+
         Repeater {
-            model: popupWindow.service ? popupWindow.service.activePopups : []
+            model: popupModel
 
             delegate: Rectangle {
                 id: card
-                required property var modelData
+                required property int notifId
+                required property string appName
+                required property string appIcon
+                required property string summary
+                required property string body
+                required property string image
+                required property int urgency
+                required property double timestamp
+                required property double timeoutMs
+                required property double expiresAt
+                required property bool isPersistent
+                required property bool canAct
+                required property string actionsJson
+                required property bool closing
 
-                readonly property bool isCritical: modelData.urgency === NotificationUrgency.Critical
+                property real slideOffset: popupWindow.slideDistance
+                property real progress: 1.0
+                readonly property bool hasTimeout: !card.isPersistent && card.timeoutMs > 0 && card.expiresAt > 0
+                readonly property bool isCritical: card.urgency === NotificationUrgency.Critical
                 readonly property string iconSource: popupWindow.resolveIconSource(
-                    modelData.image && modelData.image.length > 0 ? modelData.image : modelData.appIcon
+                    card.image && card.image.length > 0 ? card.image : card.appIcon
                 )
+                readonly property var parsedActions: {
+                    try {
+                        let arr = JSON.parse(card.actionsJson || "[]")
+                        return Array.isArray(arr) ? arr : []
+                    } catch (e) {
+                        return []
+                    }
+                }
                 readonly property bool hasDefaultAction: {
-                    if (!modelData.canAct || !modelData.actions) return false
-                    for (let i = 0; i < modelData.actions.length; i++) {
-                        if (modelData.actions[i].identifier === "default") return true
+                    if (!card.canAct) return false
+                    for (let i = 0; i < card.parsedActions.length; i++) {
+                        if (card.parsedActions[i].identifier === "default") return true
                     }
                     return false
                 }
                 readonly property var visibleActions: {
-                    if (!modelData.canAct || !modelData.actions) return []
-                    return modelData.actions.filter(a => a.identifier !== "default" && a.text && a.text.length > 0)
+                    if (!card.canAct) return []
+                    return card.parsedActions.filter(a => a.identifier !== "default" && a.text && a.text.length > 0)
                 }
 
-                Layout.fillWidth: true
+                width: popupWindow.cardWidth
                 implicitHeight: cardInner.implicitHeight + 20
                 radius: 12
                 color: "#f5181825"
                 border.color: isCritical ? "#f38ba8" : "#313244"
                 border.width: isCritical ? 1.5 : 1
-                clip: true
+                opacity: 0.0
 
-                // Urgency accent strip on left edge
-                Rectangle {
+                transform: Translate {
+                    x: card.slideOffset
+                }
+
+                function _restartProgress() {
+                    progressAnim.stop()
+                    if (card.hasTimeout) {
+                        let remaining = Math.max(0, card.expiresAt - Date.now())
+                        card.progress = Math.max(0, Math.min(1, remaining / card.timeoutMs))
+                        if (remaining > 0) {
+                            progressAnim.from = card.progress
+                            progressAnim.to = 0.0
+                            progressAnim.duration = remaining
+                            progressAnim.start()
+                        }
+                    } else {
+                        card.progress = 1.0
+                    }
+                }
+
+                NumberAnimation {
+                    id: progressAnim
+                    target: card
+                    property: "progress"
+                    easing.type: Easing.Linear
+                }
+
+                ParallelAnimation {
+                    id: enterAnim
+                    NumberAnimation {
+                        target: card
+                        property: "slideOffset"
+                        to: 0
+                        duration: 280
+                        easing.type: Easing.OutCubic
+                    }
+                    NumberAnimation {
+                        target: card
+                        property: "opacity"
+                        to: 1.0
+                        duration: 180
+                        easing.type: Easing.OutCubic
+                    }
+                }
+
+                ParallelAnimation {
+                    id: exitAnim
+                    NumberAnimation {
+                        target: card
+                        property: "slideOffset"
+                        to: popupWindow.slideDistance
+                        duration: 220
+                        easing.type: Easing.InCubic
+                    }
+                    NumberAnimation {
+                        target: card
+                        property: "opacity"
+                        to: 0.0
+                        duration: 180
+                        easing.type: Easing.InCubic
+                    }
+                    onFinished: {
+                        if (card.closing) {
+                            popupWindow._finalizeRemove(card.notifId)
+                        }
+                    }
+                }
+
+                onClosingChanged: {
+                    if (card.closing) {
+                        enterAnim.stop()
+                        progressAnim.stop()
+                        exitAnim.start()
+                    } else {
+                        exitAnim.stop()
+                        enterAnim.start()
+                        card._restartProgress()
+                    }
+                }
+
+                onExpiresAtChanged: {
+                    if (!card.closing) card._restartProgress()
+                }
+
+                onTimeoutMsChanged: {
+                    if (!card.closing) card._restartProgress()
+                }
+
+                Component.onCompleted: {
+                    if (card.closing) {
+                        exitAnim.start()
+                    } else {
+                        enterAnim.start()
+                        card._restartProgress()
+                    }
+                }
+
+                // Vertical time progress bar cleanly inset inside the rounded card bounds
+                Item {
+                    id: progressTrack
                     anchors.left: parent.left
+                    anchors.leftMargin: 6
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    width: 3
-                    color: popupWindow.urgencyColor(card.modelData.urgency)
+                    anchors.topMargin: 10
+                    anchors.bottomMargin: 10
+                    width: 4
+
+                    // Subtle background track for timed notifications
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: "#22cdd6f4"
+                        visible: card.hasTimeout
+                    }
+
+                    // Shrinking fill anchored to the bottom-left
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: Math.max(0, parent.height * card.progress)
+                        radius: width / 2
+                        color: popupWindow.urgencyColor(card.urgency)
+                        visible: height > 0.5
+                    }
                 }
 
                 MouseArea {
@@ -93,9 +371,9 @@ PanelWindow {
                     onClicked: {
                         if (!popupWindow.service) return
                         if (card.hasDefaultAction) {
-                            popupWindow.service.invokeAction(card.modelData.id, "default")
+                            popupWindow.service.invokeAction(card.notifId, "default")
                         } else {
-                            popupWindow.service.dismissPopup(card.modelData.id)
+                            popupWindow.service.dismissPopup(card.notifId)
                         }
                     }
                 }
@@ -105,7 +383,7 @@ PanelWindow {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.leftMargin: 14
+                    anchors.leftMargin: 18
                     anchors.rightMargin: 12
                     anchors.topMargin: 10
                     spacing: 6
@@ -125,9 +403,9 @@ PanelWindow {
                         }
 
                         Text {
-                            text: card.modelData.appName || "Notification"
+                            text: card.appName || "Notification"
                             color: "#a6adc8"
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.fontSizeSecondary
                             font.bold: true
                             elide: Text.ElideRight
                             Layout.fillWidth: true
@@ -145,7 +423,7 @@ PanelWindow {
                                 anchors.centerIn: parent
                                 text: "CRITICAL"
                                 color: "#f38ba8"
-                                font.pixelSize: 9
+                                font.pixelSize: Theme.fontSizeSmall
                                 font.bold: true
                             }
                         }
@@ -160,7 +438,7 @@ PanelWindow {
                                 anchors.centerIn: parent
                                 text: "×"
                                 color: closeArea.containsMouse ? "#f38ba8" : "#6c7086"
-                                font.pixelSize: 14
+                                font.pixelSize: Theme.fontSizeTitle
                                 font.bold: true
                             }
 
@@ -171,7 +449,7 @@ PanelWindow {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     if (popupWindow.service) {
-                                        popupWindow.service.dismissPopup(card.modelData.id)
+                                        popupWindow.service.dismissPopup(card.notifId)
                                     }
                                 }
                             }
@@ -181,9 +459,9 @@ PanelWindow {
                     // Summary
                     Text {
                         visible: text.length > 0
-                        text: card.modelData.summary
+                        text: card.summary
                         color: "#cdd6f4"
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.fontSize
                         font.bold: true
                         wrapMode: Text.Wrap
                         maximumLineCount: 2
@@ -194,10 +472,10 @@ PanelWindow {
                     // Body
                     Text {
                         visible: text.length > 0
-                        text: card.modelData.body
+                        text: card.body
                         textFormat: Text.AutoText
                         color: "#bac2de"
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.fontSizeSecondary + 1
                         wrapMode: Text.Wrap
                         maximumLineCount: 4
                         elide: Text.ElideRight
@@ -230,7 +508,7 @@ PanelWindow {
                                     anchors.centerIn: parent
                                     text: actionBtn.modelData.text
                                     color: "#cdd6f4"
-                                    font.pixelSize: 11
+                                    font.pixelSize: Theme.fontSizeSecondary
                                 }
 
                                 MouseArea {
@@ -240,7 +518,7 @@ PanelWindow {
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
                                         if (popupWindow.service) {
-                                            popupWindow.service.invokeAction(card.modelData.id, actionBtn.modelData.identifier)
+                                            popupWindow.service.invokeAction(card.notifId, actionBtn.modelData.identifier)
                                         }
                                     }
                                 }
