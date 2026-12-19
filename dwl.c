@@ -86,7 +86,7 @@
 #define LISTEN(E, L, H)         wl_signal_add((E), ((L)->notify = (H), (L)))
 
 /* enums */
-enum { CurNormal, CurPressed, CurMove, CurResize }; /* cursor */
+enum { CurNormal, CurPressed, CurMove, CurResize, CurResizeTile }; /* cursor */
 enum { XDGShell, LayerShell, X11 }; /* client types */
 enum { LyrBg, LyrBottom, LyrTile, LyrFloat, LyrTop, LyrFS, LyrUnmanaged, LyrOverlay,
 	LyrIMPopup, LyrBlock, NUM_LAYERS }; /* scene layers */
@@ -162,6 +162,7 @@ typedef struct {
 	unsigned int bw;
 	uint32_t tags;
 	int isfloating, isurgent, isfullscreen, isfakefullscreen;
+	float cfact;
 } Client;
 
 typedef struct {
@@ -396,8 +397,11 @@ static void requestdecorationmode(struct wl_listener *listener, void *data);
 static void requeststartdrag(struct wl_listener *listener, void *data);
 static void requestmonstate(struct wl_listener *listener, void *data);
 static void requestmove(struct wl_listener *listener, void *data);
+static float clientcfact(const Client *c);
+static void resetresizetile(void);
 static void resize(Client *c, struct wlr_box geo, int interact);
 static void run(char *startup_cmd);
+static void setcfact(const Arg *arg);
 static void setcursor(struct wl_listener *listener, void *data);
 static void setcursorshape(struct wl_listener *listener, void *data);
 static void setfloating(Client *c, int floating);
@@ -495,6 +499,13 @@ static KeyboardGroup *kb_group;
 static unsigned int cursor_mode;
 static Client *grabc;
 static int grabcx, grabcy; /* client-relative */
+static Monitor *rtile_mon;
+static Client *rtile_top, *rtile_bot;
+static int rtile_axis;       /* bit 1: mfact (x), bit 2: cfact (y) */
+static int rtile_top_y;      /* top->geom.y at grab start */
+static int rtile_pair_px;    /* top->geom.height + bot->geom.height at grab start */
+static float rtile_pair_sum; /* top->cfact + bot->cfact at grab start */
+static int rtile_last_mw, rtile_last_th; /* delta guard to skip no-op arrange() */
 
 static struct wlr_output_layout *output_layout;
 static struct wlr_box sgeom;
@@ -852,15 +863,21 @@ buttonpress(struct wl_listener *listener, void *data)
 	case WL_POINTER_BUTTON_STATE_RELEASED:
 		/* If you released any buttons, we exit interactive move/resize mode. */
 		if (!locked && cursor_mode != CurNormal && cursor_mode != CurPressed) {
-			cursor_mode = CurNormal;
+			int was_tile = (cursor_mode == CurResizeTile);
+			if (was_tile)
+				resetresizetile();
+			else
+				cursor_mode = CurNormal;
 			wlr_seat_pointer_notify_button(seat, event->time_msec, event->button, event->state);
 			/* Update the cursor */
 			wlr_seat_pointer_clear_focus(seat);
 			motionnotify(0, NULL, 0, 0, 0, 0);
-			/* Drop the window off on its new monitor */
-			selmon = xytomon(cursor->x, cursor->y);
-			setmon(grabc, selmon, 0);
-			grabc = NULL;
+			if (!was_tile) {
+				/* Drop the window off on its new monitor */
+				selmon = xytomon(cursor->x, cursor->y);
+				setmon(grabc, selmon, 0);
+				grabc = NULL;
+			}
 			return;
 		}
 		cursor_mode = CurNormal;
@@ -1570,6 +1587,7 @@ createnotify(struct wl_listener *listener, void *data)
 	c = toplevel->base->data = ecalloc(1, sizeof(*c));
 	c->surface.xdg = toplevel->base;
 	c->bw = borderpx;
+	c->cfact = 1.0f;
 
 	LISTEN(&toplevel->base->surface->events.commit, &c->commit, commitnotify);
 	LISTEN(&toplevel->base->surface->events.map, &c->map, mapnotify);
@@ -2614,8 +2632,7 @@ locksession(struct wl_listener *listener, void *data)
 
 	/* Cancel any interactive move/resize and take the pointer focus away
 	 * from the clients below the lock screen */
-	cursor_mode = CurNormal;
-	grabc = NULL;
+	resetresizetile();
 	motionnotify(0, NULL, 0, 0, 0, 0);
 
 	LISTEN(&session_lock->events.new_surface, &lock->new_surface, createlocksurface);
@@ -2848,7 +2865,8 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
 		cursorconstrain(wlr_pointer_constraints_v1_constraint_for_surface(
 				pointer_constraints, seat->pointer_state.focused_surface, seat));
 
-		if (active_constraint && cursor_mode != CurResize && cursor_mode != CurMove) {
+		if (active_constraint && cursor_mode != CurResize && cursor_mode != CurMove
+				&& cursor_mode != CurResizeTile) {
 			toplevel_from_wlr_surface(active_constraint->surface, &c, NULL);
 			if (c && active_constraint->surface == seat->pointer_state.focused_surface) {
 				sx = cursor->x - c->geom.x - c->bw;
@@ -2896,6 +2914,61 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
 	} else if (cursor_mode == CurResize) {
 		resize(grabc, (struct wlr_box){.x = grabc->geom.x, .y = grabc->geom.y,
 			.width = (int)round(cursor->x) - grabc->geom.x, .height = (int)round(cursor->y) - grabc->geom.y}, 1);
+		return;
+	} else if (cursor_mode == CurResizeTile) {
+		Monitor *m = rtile_mon;
+		int oe = enablegaps, ie = enablegaps;
+		int changed = 0, mw = rtile_last_mw, top_h = rtile_last_th;
+		if (!m) {
+			resetresizetile();
+			return;
+		}
+		if (rtile_axis & 1) {
+			int total_w = m->w.width + m->gappiv * ie;
+			int min_w, max_mw, min_mw;
+			float new_mfact;
+			min_w = MIN(2 * (int)borderpx + 48,
+					(m->w.width - 2 * m->gappov * oe - m->gappiv * ie) / 2);
+			if (min_w < 1)
+				min_w = 1;
+			mw = (int)round(cursor->x) - m->w.x - m->gappov * oe + (m->gappiv * ie) / 2;
+			min_mw = MAX(min_w + m->gappiv * ie, (int)ceilf(0.1f * (float)total_w));
+			max_mw = MIN(m->w.width - 2 * m->gappov * oe - min_w, (int)floorf(0.9f * (float)total_w));
+			if (min_mw > max_mw)
+				mw = rtile_last_mw;
+			else if (mw < min_mw)
+				mw = min_mw;
+			else if (mw > max_mw)
+				mw = max_mw;
+			if (mw != rtile_last_mw && total_w > 0) {
+				new_mfact = (float)mw / (float)total_w;
+				if (new_mfact < 0.1f)
+					new_mfact = 0.1f;
+				if (new_mfact > 0.9f)
+					new_mfact = 0.9f;
+				m->mfact = m->pertag->mfacts[m->pertag->curtag] = new_mfact;
+				rtile_last_mw = mw;
+				changed = 1;
+			}
+		}
+		if ((rtile_axis & 2) && rtile_top && rtile_bot && rtile_pair_px > 0) {
+			int min_h = MIN(2 * (int)borderpx + 24, rtile_pair_px / 2);
+			if (min_h < 1)
+				min_h = 1;
+			top_h = (int)round(cursor->y) - rtile_top_y - (m->gappih * ie) / 2;
+			if (top_h < min_h)
+				top_h = min_h;
+			if (top_h > rtile_pair_px - min_h)
+				top_h = rtile_pair_px - min_h;
+			if (top_h != rtile_last_th) {
+				rtile_top->cfact = rtile_pair_sum * ((float)top_h / (float)rtile_pair_px);
+				rtile_bot->cfact = rtile_pair_sum - rtile_top->cfact;
+				rtile_last_th = top_h;
+				changed = 1;
+			}
+		}
+		if (changed)
+			arrange(m);
 		return;
 	}
 
@@ -2947,6 +3020,132 @@ moveresize(const Arg *arg)
 	xytonode(cursor->x, cursor->y, NULL, &grabc, NULL, NULL, NULL);
 	if (!grabc || client_is_unmanaged(grabc) || grabc->isfullscreen || !grabc->mon)
 		return;
+
+	if (arg->ui == CurResize && grabc->mon->lt[grabc->mon->sellt]->arrange == tile
+			&& !grabc->isfloating) {
+		Monitor *m = grabc->mon;
+		Client *c, *prev = NULL, *next = NULL, *cand_top = NULL, *cand_bot = NULL;
+		int n = 0, nm, ns, grabc_idx = -1, i = 0, oe = enablegaps, ie = enablegaps;
+		int in_master, col_start, col_count, has_x, has_y, axis;
+		int mw, split_x, cx, cy, dx, dy = 0;
+
+		wl_list_for_each(c, &clients, link) {
+			if (!VISIBLEON(c, m) || c->isfloating || c->isfullscreen)
+				continue;
+			if (c == grabc)
+				grabc_idx = n;
+			n++;
+		}
+		if (n == 0 || grabc_idx < 0) {
+			grabc = NULL;
+			return;
+		}
+		if (smartgaps == n)
+			oe = 0;
+		nm = MAX(0, MIN(n, m->nmaster));
+		ns = n - nm;
+		in_master = (grabc_idx < nm);
+		col_start = in_master ? 0 : nm;
+		col_count = in_master ? nm : ns;
+
+		wl_list_for_each(c, &clients, link) {
+			if (!VISIBLEON(c, m) || c->isfloating || c->isfullscreen)
+				continue;
+			if (i >= col_start && i < col_start + col_count) {
+				if (i == grabc_idx - 1)
+					prev = c;
+				else if (i == grabc_idx + 1)
+					next = c;
+			}
+			i++;
+		}
+
+		cx = (int)round(cursor->x);
+		cy = (int)round(cursor->y);
+		has_x = (n > m->nmaster && m->nmaster > 0);
+		mw = has_x ? (int)roundf((float)(m->w.width + m->gappiv * ie) * m->mfact) : 0;
+		split_x = m->w.x + m->gappov * oe + mw - (m->gappiv * ie) / 2;
+		dx = abs(cx - split_x);
+
+		has_y = (col_count >= 2 && (prev || next));
+		if (has_y) {
+			if (prev && next) {
+				int split_prev = prev->geom.y + prev->geom.height + (m->gappih * ie) / 2;
+				int split_next = grabc->geom.y + grabc->geom.height + (m->gappih * ie) / 2;
+				int dy_prev = abs(cy - split_prev);
+				int dy_next = abs(cy - split_next);
+				if (dy_prev <= dy_next) {
+					cand_top = prev;
+					cand_bot = grabc;
+					dy = dy_prev;
+				} else {
+					cand_top = grabc;
+					cand_bot = next;
+					dy = dy_next;
+				}
+			} else if (prev) {
+				cand_top = prev;
+				cand_bot = grabc;
+				dy = abs(cy - (prev->geom.y + prev->geom.height + (m->gappih * ie) / 2));
+			} else {
+				cand_top = grabc;
+				cand_bot = next;
+				dy = abs(cy - (grabc->geom.y + grabc->geom.height + (m->gappih * ie) / 2));
+			}
+		}
+
+		if (!has_x && !has_y) {
+			grabc = NULL;
+			return;
+		}
+		if (has_x && has_y && dx <= 48 && dy <= 48)
+			axis = 3;
+		else if (has_x && (!has_y || dx < dy))
+			axis = 1;
+		else
+			axis = 2;
+
+		if (axis & 2) {
+			int col_avail = m->w.height - 2 * m->gappoh * oe - m->gappih * ie * (col_count - 1);
+			int col_min_h, pair_px;
+			if (col_avail < col_count)
+				col_avail = col_count;
+			col_min_h = MIN(2 * (int)borderpx + 24, col_avail / col_count);
+			if (col_min_h < 1)
+				col_min_h = 1;
+			pair_px = cand_top->geom.height + cand_bot->geom.height;
+			if (pair_px <= 2 * col_min_h) {
+				axis &= ~2;
+				if (!axis) {
+					grabc = NULL;
+					return;
+				}
+			}
+		}
+
+		rtile_mon = m;
+		rtile_axis = axis;
+		rtile_last_mw = mw;
+		if (axis & 2) {
+			rtile_top = cand_top;
+			rtile_bot = cand_bot;
+			rtile_top_y = cand_top->geom.y;
+			rtile_pair_px = cand_top->geom.height + cand_bot->geom.height;
+			rtile_pair_sum = clientcfact(cand_top) + clientcfact(cand_bot);
+			rtile_last_th = cand_top->geom.height;
+		} else {
+			rtile_top = NULL;
+			rtile_bot = NULL;
+			rtile_top_y = 0;
+			rtile_pair_px = 0;
+			rtile_pair_sum = 0.0f;
+			rtile_last_th = 0;
+		}
+		cursor_mode = CurResizeTile;
+		wlr_cursor_set_xcursor(cursor, cursor_mgr,
+				axis == 3 ? "all-scroll" : (axis == 1 ? "ew-resize" : "ns-resize"));
+		return;
+	}
 
 	/* Float the window and tell motionnotify to grab it */
 	if (grabc->mon->lt[grabc->mon->sellt]->arrange)
@@ -3414,6 +3613,107 @@ setlayout(const Arg *arg)
 	printstatus();
 }
 
+float
+clientcfact(const Client *c)
+{
+	return c->cfact > 0.0f ? c->cfact : 1.0f;
+}
+
+void
+resetresizetile(void)
+{
+	rtile_mon = NULL;
+	rtile_top = NULL;
+	rtile_bot = NULL;
+	rtile_axis = 0;
+	rtile_top_y = 0;
+	rtile_pair_px = 0;
+	rtile_pair_sum = 0.0f;
+	rtile_last_mw = 0;
+	rtile_last_th = 0;
+	grabc = NULL;
+	cursor_mode = CurNormal;
+}
+
+void
+setcfact(const Arg *arg)
+{
+	Client *c, *sel, *prev = NULL, *next = NULL, *other;
+	Monitor *m;
+	int n = 0, nm, ns, sel_idx = -1, i = 0;
+	int in_master, col_start, col_count, oe = enablegaps, ie = enablegaps;
+	int col_avail, min_h, pair_px;
+	float sum, min_cfact, new_sel, new_other;
+
+	if (!arg || !selmon || selmon->lt[selmon->sellt]->arrange != tile)
+		return;
+	m = selmon;
+	sel = focustop(m);
+	if (!sel || sel->isfloating || sel->isfullscreen)
+		return;
+	if (arg->f == 0.0f) {
+		sel->cfact = 1.0f;
+		arrange(m);
+		return;
+	}
+
+	wl_list_for_each(c, &clients, link) {
+		if (!VISIBLEON(c, m) || c->isfloating || c->isfullscreen)
+			continue;
+		if (c == sel)
+			sel_idx = n;
+		n++;
+	}
+	if (n < 2 || sel_idx < 0)
+		return;
+	if (smartgaps == n)
+		oe = 0;
+	nm = MAX(0, MIN(n, m->nmaster));
+	ns = n - nm;
+	in_master = (sel_idx < nm);
+	col_start = in_master ? 0 : nm;
+	col_count = in_master ? nm : ns;
+	if (col_count < 2)
+		return;
+
+	wl_list_for_each(c, &clients, link) {
+		if (!VISIBLEON(c, m) || c->isfloating || c->isfullscreen)
+			continue;
+		if (i >= col_start && i < col_start + col_count) {
+			if (i == sel_idx - 1)
+				prev = c;
+			else if (i == sel_idx + 1)
+				next = c;
+		}
+		i++;
+	}
+	other = next ? next : prev;
+	if (!other)
+		return;
+
+	col_avail = m->w.height - 2 * m->gappoh * oe - m->gappih * ie * (col_count - 1);
+	if (col_avail < col_count)
+		col_avail = col_count;
+	min_h = MIN(2 * (int)borderpx + 24, col_avail / col_count);
+	if (min_h < 1)
+		min_h = 1;
+	pair_px = sel->geom.height + other->geom.height;
+	if (pair_px <= 2 * min_h)
+		return;
+
+	sum = clientcfact(sel) + clientcfact(other);
+	min_cfact = sum * ((float)min_h / (float)pair_px);
+	new_sel = clientcfact(sel) + arg->f;
+	if (new_sel < min_cfact)
+		new_sel = min_cfact;
+	if (new_sel > sum - min_cfact)
+		new_sel = sum - min_cfact;
+	new_other = sum - new_sel;
+	sel->cfact = new_sel;
+	other->cfact = new_other;
+	arrange(m);
+}
+
 /* arg > 1.0 will set mfact absolutely */
 void
 setmfact(const Arg *arg)
@@ -3844,7 +4144,11 @@ tagmon(const Arg *arg)
 void
 tile(Monitor *m)
 {
-	int i, n = 0, mw, my, ty, h, r, oe = enablegaps, ie = enablegaps;
+	int i, n = 0, nm, ns, mw, my, ty, h, oe = enablegaps, ie = enablegaps;
+	int m_avail = 0, m_min_h = 1, m_rem_px = 0;
+	int s_avail = 0, s_min_h = 1, s_rem_px = 0;
+	float m_total_w = 0.0f, m_used_w = 0.0f;
+	float s_total_w = 0.0f, s_used_w = 0.0f;
 	Client *c;
 
 	wl_list_for_each(c, &clients, link)
@@ -3857,27 +4161,84 @@ tile(Monitor *m)
 		oe = 0; // outer gaps disabled
 	}
 
+	nm = MAX(0, MIN(n, m->nmaster));
+	ns = n - nm;
+
 	if (n > m->nmaster)
-		mw = m->nmaster ? (int)roundf((m->w.width + m->gappiv*ie) * m->mfact) : 0;
+		mw = m->nmaster ? (int)roundf((float)(m->w.width + m->gappiv * ie) * m->mfact) : 0;
 	else
-		mw = m->w.width - 2*m->gappov*oe + m->gappiv*ie;
+		mw = m->w.width - 2 * m->gappov * oe + m->gappiv * ie;
+
+	if (nm > 0) {
+		m_avail = m->w.height - 2 * m->gappoh * oe - m->gappih * ie * (nm - 1);
+		if (m_avail < nm)
+			m_avail = nm;
+		m_min_h = MIN(2 * (int)borderpx + 24, m_avail / nm);
+		if (m_min_h < 1)
+			m_min_h = 1;
+		m_rem_px = m_avail;
+	}
+	if (ns > 0) {
+		s_avail = m->w.height - 2 * m->gappoh * oe - m->gappih * ie * (ns - 1);
+		if (s_avail < ns)
+			s_avail = ns;
+		s_min_h = MIN(2 * (int)borderpx + 24, s_avail / ns);
+		if (s_min_h < 1)
+			s_min_h = 1;
+		s_rem_px = s_avail;
+	}
+
 	i = 0;
-	my = ty = m->gappoh*oe;
 	wl_list_for_each(c, &clients, link) {
 		if (!VISIBLEON(c, m) || c->isfloating || c->isfullscreen)
 			continue;
-		if (i < m->nmaster) {
-			r = MIN(n, m->nmaster) - i;
-			h = (m->w.height - my - m->gappoh*oe - m->gappih*ie * (r - 1)) / r;
-			resize(c, (struct wlr_box){.x = m->w.x + m->gappov*oe, .y = m->w.y + my,
-				.width = mw - m->gappiv*ie, .height = h}, 0);
-			my += c->geom.height + m->gappih*ie;
+		if (i < nm)
+			m_total_w += clientcfact(c);
+		else
+			s_total_w += clientcfact(c);
+		i++;
+	}
+
+	i = 0;
+	my = ty = m->gappoh * oe;
+	wl_list_for_each(c, &clients, link) {
+		float w, denom;
+		if (!VISIBLEON(c, m) || c->isfloating || c->isfullscreen)
+			continue;
+		w = clientcfact(c);
+		if (i < nm) {
+			if (i == nm - 1) {
+				h = m_rem_px;
+			} else {
+				denom = m_total_w - m_used_w;
+				h = denom > 0.0f ? (int)roundf((float)m_rem_px * (w / denom)) : m_rem_px / (nm - i);
+				if (h < m_min_h)
+					h = m_min_h;
+				if (h > m_rem_px - m_min_h * (nm - 1 - i))
+					h = m_rem_px - m_min_h * (nm - 1 - i);
+			}
+			resize(c, (struct wlr_box){.x = m->w.x + m->gappov * oe, .y = m->w.y + my,
+				.width = mw - m->gappiv * ie, .height = h}, 0);
+			my += c->geom.height + m->gappih * ie;
+			m_rem_px -= h;
+			m_used_w += w;
 		} else {
-			r = n - i;
-			h = (m->w.height - ty - m->gappoh*oe - m->gappih*ie * (r - 1)) / r;
-			resize(c, (struct wlr_box){.x = m->w.x + mw + m->gappov*oe, .y = m->w.y + ty,
-				.width = m->w.width - mw - 2*m->gappov*oe, .height = h}, 0);
-			ty += c->geom.height + m->gappih*ie;
+			int k = i - nm;
+			if (k == ns - 1) {
+				h = s_rem_px;
+			} else {
+				denom = s_total_w - s_used_w;
+				h = denom > 0.0f ? (int)roundf((float)s_rem_px * (w / denom)) : s_rem_px / (ns - k);
+				if (h < s_min_h)
+					h = s_min_h;
+				if (h > s_rem_px - s_min_h * (ns - 1 - k))
+					h = s_rem_px - s_min_h * (ns - 1 - k);
+			}
+			resize(c, (struct wlr_box){.x = m->w.x + mw + m->gappov * oe, .y = m->w.y + ty,
+				.width = m->w.width - mw - 2 * m->gappov * oe, .height = h}, 0);
+			ty += c->geom.height + m->gappih * ie;
+			s_rem_px -= h;
+			s_used_w += w;
 		}
 		i++;
 	}
@@ -4088,10 +4449,8 @@ unmapnotify(struct wl_listener *listener, void *data)
 	/* Called when the surface is unmapped, and should no longer be shown. */
 	Client *c = wl_container_of(listener, c, unmap);
 	struct wlr_scene_node *ghost, **slot;
-	if (c == grabc) {
-		cursor_mode = CurNormal;
-		grabc = NULL;
-	}
+	if (c == grabc || (cursor_mode == CurResizeTile && (c == rtile_top || c == rtile_bot)))
+		resetresizetile();
 	if (c == focused_client)
 		focused_client = NULL;
 
@@ -4501,6 +4860,7 @@ createnotifyx11(struct wl_listener *listener, void *data)
 	c->surface.xwayland = xsurface;
 	c->type = X11;
 	c->bw = client_is_unmanaged(c) ? 0 : borderpx;
+	c->cfact = 1.0f;
 
 	/* Listen to the various events it can emit */
 	LISTEN(&xsurface->events.associate, &c->associate, associatex11);
