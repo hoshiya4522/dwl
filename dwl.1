@@ -1,4 +1,4 @@
-.Dd January 8, 2021
+.Dd December 20, 2026
 .Dt DWL 1
 .Os
 .Sh NAME
@@ -11,7 +11,7 @@
 .Op Fl s Ar startup command
 .Sh DESCRIPTION
 .Nm
-is a Wayland compositor based on wlroots.
+is a Wayland compositor based on wlroots and scenefx.
 It is intended to fill the same space in the Wayland world that
 .Nm dwm
 does for X11.
@@ -43,8 +43,14 @@ Users are encouraged to customize
 .Nm
 by editing the sources, in particular
 .Pa config.h .
-The default key bindings are as follows:
-.Bl -tag -width 20n -offset indent -compact
+The default key bindings are as follows, where
+.Em Mod
+is
+.Dv Alt
+and
+.Em Super
+is the Logo/Windows key:
+.Bl -tag -width 24n -offset indent -compact
 .It Mod-[1-9]
 Show only all windows with a tag.
 .It Mod-Ctrl-[1-9]
@@ -55,16 +61,49 @@ Move window to a single tag.
 Toggle tag for window.
 .It Mod-p
 Spawn
-.Xr wmenu-run 1 .
+.Xr fuzzel 1 .
 .It Mod-Shift-Return
 Spawn
-.Xr foot 1 .
+.Xr kitty 1 .
+.It Mod-Shift-s
+Capture a region screenshot to the clipboard
+.Pq Li "slurp | grim -g - - | wl-copy" .
+.It Mod-b
+Toggle the bar.
 .It Mod-[jk]
 Move focus down/up the stack.
+.It Mod-Shift-[jk]
+Move focused window down/up the stack.
 .It Mod-[id]
 Increase/decrease number of windows in master area.
 .It Mod-[hl]
 Decrease/increase master area.
+.It Mod-Ctrl-[jk]
+Decrease/increase height factor
+.Pq Va cfact
+of focused window by 0.25.
+.It Mod-Ctrl-r
+Reset height factor
+.Pq Va cfact
+of focused window.
+.It Mod-Super-[hl]
+Increase/decrease all gaps.
+.It Mod-Super-Shift-[HL]
+Increase/decrease outer gaps.
+.It Mod-Super-Ctrl-[hl]
+Increase/decrease inner gaps.
+.It Mod-Super-0
+Toggle gaps.
+.It Mod-Super-Shift-)
+Reset gaps to defaults.
+.It Mod-[yo]
+Increase/decrease inner horizontal gaps.
+.It Mod-Ctrl-[yo]
+Increase/decrease inner vertical gaps.
+.It Mod-Super-[yo]
+Increase/decrease outer horizontal gaps.
+.It Mod-Shift-[YO]
+Increase/decrease outer vertical gaps.
 .It Mod-Return
 Move window on top of stack or switch top of stack with second window.
 .It Mod-Tab
@@ -72,7 +111,7 @@ Show only all windows with previous tag.
 .It Mod-Shift-c
 Close window.
 .It Mod-t
-Switch to tabbed layout.
+Switch to tiled layout.
 .It Mod-f
 Switch to floating layout.
 .It Mod-m
@@ -83,6 +122,8 @@ Switch to previous layout.
 Toggle floating state of window.
 .It Mod-e
 Toggle fullscreen state of window.
+.It Mod-Shift-E
+Toggle fake fullscreen state of window.
 .It Mod-0
 Show all windows.
 .It Mod-Shift-0
@@ -98,10 +139,31 @@ Move window to next monitor.
 .It Mod-Shift-q
 Quit
 .Nm .
+.It XF86AudioRaiseVolume
+Increase default audio sink volume by 5%
+.Pq Ic wpctl .
+.It XF86AudioLowerVolume
+Decrease default audio sink volume by 5%
+.Pq Ic wpctl .
+.It XF86AudioMute
+Toggle default audio sink mute
+.Pq Ic wpctl .
+.It XF86AudioMicMute
+Toggle default audio source mute
+.Pq Ic wpctl .
+.It XF86MonBrightnessUp
+Increase backlight brightness by 5%
+.Pq Ic brightnessctl .
+.It XF86MonBrightnessDown
+Decrease backlight brightness by 5%
+.Pq Ic brightnessctl .
+.It XF86Launch8
+Toggle media playback
+.Pq Ic playerctl .
 .El
 These might differ depending on your keyboard layout.
 .Ss Mouse commands
-.Bl -tag -width 20n -offset indent -compact
+.Bl -tag -width 24n -offset indent -compact
 .It Mod-Button1
 Move focused window while dragging.
 Tiled windows will be toggled to the floating state.
@@ -109,7 +171,51 @@ Tiled windows will be toggled to the floating state.
 Toggle focused window between floating and tiled state.
 .It Mod-Button3
 Resize focused window while dragging.
-Tiled windows will be toggled to the floating state.
+In the tiled layout, resizes the window in place by adjusting
+.Va mfact
+and
+.Va cfact ;
+otherwise, tiled windows will be toggled to the floating state.
+.El
+.Ss Notable defaults
+.Bl -tag -width 15n -offset indent -compact
+.It Layout state
+Per-tag layout,
+.Va mfact ,
+and
+.Va nmaster
+.Pq pertag .
+Floating windows spawn centered on the monitor
+.Pq alwayscenter .
+.It Gaps
+.Va smartgaps = 1 ,
+.Va monoclegaps = 0 ,
+.Va gappih = gappiv = gappoh = gappov = 10 .
+.It Visual effects
+Using scenefx:
+.Va corner_radius = 8 ,
+.Va corner_radius_only_floating = 0 ,
+.Va shadow_sigma = 20 ,
+.Va shadow_color = 0x00000080 ,
+and
+.Va blur_data
+with 3 passes (radius 5, noise 0.02, brightness 0.9, contrast 0.9, saturation 1.1).
+Setting
+.Va corner_radius ,
+.Va shadow_sigma ,
+or
+.Va blur_data.num_passes
+to 0 disables that effect.
+Shadows and blur are disabled on fullscreen windows.
+.It Input
+.Va xkb_rules.options No = Qq caps:escape_shifted_capslock ,
+.Va touchpad_natural_scrolling No = Li 1 ,
+.Va mouse_natural_scrolling No = Li 0 ,
+.Va accel_speed No = Li 0.4 .
+Touchpads are distinguished by
+.Fn libinput_device_config_tap_get_finger_count .
+Swipe and pinch gestures are forwarded via
+.Li pointer-gestures-unstable-v1 .
 .El
 .Sh STATUS INFORMATION
 .Nm
@@ -208,6 +314,19 @@ HDMI\-A\-1 selmon 1
 HDMI\-A\-1 tags 271 512 0 0
 HDMI\-A\-1 layout [T]
 .Ed
+.Ss IPC
+.Nm
+also exposes the
+.Li dwl-ipc-unstable-v2
+Wayland protocol (version 3), extending it with a
+.Em tag_appids
+event reporting a tab-separated list of client
+.Em app_id
+values per tag.
+A companion client with per-tag
+.Em focused_geometry
+support is included in
+.Pa Extras/dwlmsg .
 .Sh ENVIRONMENT
 These environment variables are used by
 .Nm :
@@ -251,8 +370,8 @@ with s6 in the background:
 .Dl dwl \-s \(aqs6\-svscan <&\-\(aq
 .Sh SEE ALSO
 .Xr dwm 1 ,
-.Xr foot 1 ,
-.Xr wmenu 1 ,
+.Xr fuzzel 1 ,
+.Xr kitty 1 ,
 .Xr xkeyboard-config 7
 .Sh BUGS
 All of them.
