@@ -18,7 +18,7 @@ Item {
     property int maxPopups: 5
     property int defaultTimeoutMs: 5000
     property bool soundEnabled: true
-    property string notificationSound: "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
+    property string notificationSound: "/usr/share/sounds/ocean/stereo/message-new-instant.oga"
 
     // Internal map from String(notification.id) -> live Notification object
     property var _liveNotifications: ({})

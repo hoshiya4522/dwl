@@ -417,6 +417,28 @@ ShellRoot {
                 }
             }
 
+            property bool batHovered: false
+            property bool showBatTip: false
+            property real batAnchorCenterX: 1600
+
+            Timer {
+                id: batTipShowTimer
+                interval: 140
+                repeat: false
+                onTriggered: {
+                    if (barWindow.batHovered && !barWindow.anyPopupOpen) {
+                        barWindow.showBatTip = true
+                    }
+                }
+            }
+
+            BatteryTooltip {
+                targetScreen: barWindow.modelData
+                bat: barWindow.bat
+                isShown: barWindow.visible && barWindow.showBatTip && !barWindow.anyPopupOpen
+                anchorCenterX: barWindow.batAnchorCenterX
+            }
+
             TagPreview {
                 targetScreen: barWindow.modelData
                 isShown: barWindow.visible && barWindow.shownPreviewTag >= 0 && !barWindow.anyPopupOpen
@@ -903,11 +925,27 @@ ShellRoot {
                         }
 
                         RowLayout {
+                            id: batItem
                             visible: bat && bat.ready
                             spacing: 4
                             property int pct: bat ? Math.round(bat.percentage * 100) : 0
                             property bool charging: bat && bat.state === UPowerDeviceState.Charging
                             property color batColor: charging ? "#a6e3a1" : (pct <= 20 ? "#f38ba8" : "#cdd6f4")
+
+                            HoverHandler {
+                                id: batHover
+                                onHoveredChanged: {
+                                    barWindow.batHovered = hovered
+                                    if (hovered) {
+                                        let pos = batItem.mapToItem(barWindow.contentItem, batItem.width / 2, 0)
+                                        barWindow.batAnchorCenterX = pos.x
+                                        batTipShowTimer.restart()
+                                    } else {
+                                        batTipShowTimer.stop()
+                                        barWindow.showBatTip = false
+                                    }
+                                }
+                            }
 
                             Text {
                                 text: root.batIcon(bat)
@@ -1246,5 +1284,18 @@ ShellRoot {
         service: notifService
         isOpen: root.notificationsOpen
         onCloseRequested: root.notificationsOpen = false
+    }
+
+    // --- Brightness / Volume / Mic / Media OSD ---
+    Osd {
+        suppress: root.panelOpen
+    }
+
+    // --- Low Battery Alerts & Persistent Reminder Banner ---
+    BatteryAlert {
+    }
+
+    // --- Charger & USB Plug/Unplug Chimes ---
+    DeviceSounds {
     }
 }
