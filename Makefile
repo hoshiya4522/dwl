@@ -58,7 +58,7 @@ dwl-ipc-unstable-v2-protocol.c:
 config.h:
 	cp config.def.h $@
 clean:
-	rm -f dwl *.o *-protocol.h *-protocol.c
+	rm -f dwl *.o *-protocol.h *-protocol.c config.h
 
 dist: clean
 	mkdir -p dwl-$(VERSION)
