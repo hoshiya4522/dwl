@@ -3812,11 +3812,14 @@ setmon(Client *c, Monitor *m, uint32_t newtags)
 	if (oldmon)
 		arrange(oldmon);
 	if (m) {
+		if (!oldmon) {
+			c->geom.x = (m->w.width - c->geom.width) / 2 + m->w.x;
+			c->geom.y = (m->w.height - c->geom.height) / 2 + m->w.y;
+			c->prev = c->geom;
+		}
 		/* Make sure window actually overlaps with the monitor */
 		resize(c, c->geom, 0);
 		c->tags = newtags ? newtags : m->tagset[m->seltags]; /* assign tags of target monitor */
-		c->prev.x = (m->w.width - c->prev.width) / 2 + m->m.x;
-		c->prev.y = (m->w.height - c->prev.height) / 2 + m->m.y;
 		setfullscreen(c, c->isfullscreen); /* This will call arrange(c->mon) */
 		setfloating(c, c->isfloating);
 	}
